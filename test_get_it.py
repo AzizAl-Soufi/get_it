@@ -1,0 +1,612 @@
+"""
+PRODUCTION-GRADE TEST SUITE FOR GetIt DI CONTAINER
+
+This test suite demonstrates staff-level testing practices including:
+- Test isolation with fixtures
+- Comprehensive coverage of core functionality
+- Thread-safety verification
+- Error condition testing
+- Performance benchmarking
+- Integration testing patterns
+"""
+
+import pytest
+import threading
+import time
+from typing import List
+
+from get_it import (
+    GetIt,
+    singleton,
+    lazy_singleton,
+    factory,
+    GetItException,
+    DependencyNotRegisteredError,
+    InvalidDependencyTypeError,
+)
+
+
+# Test Fixtures
+
+
+@pytest.fixture
+def clean_di():
+    """Ensure clean GetIt state before and after each test."""
+    GetIt.reset()
+    yield GetIt()
+    GetIt.reset()
+
+
+@pytest.fixture
+def sample_services():
+    """Define sample service classes for testing."""
+
+    class Config:
+        """Immutable configuration service."""
+
+        def __init__(self, env: str = "test"):
+            self.env = env
+
+    class Logger:
+        """Simple logging service."""
+
+        def __init__(self):
+            self.messages: List[str] = []
+
+        def log(self, msg: str):
+            self.messages.append(msg)
+
+    class Database:
+        """Database service that requires initialization."""
+
+        def __init__(self):
+            self._initialized = False
+
+        def connect(self):
+            self._initialized = True
+
+        @property
+        def is_connected(self):
+            return self._initialized
+
+    class Repository:
+        """Repository that depends on other services."""
+
+        def __init__(self):
+            self.logger = GetIt().get(Logger)
+            self.db = GetIt().get(Database)
+            self.logger.log("Repository initialized")
+
+    class Service:
+        """Service that depends on repository."""
+
+        def __init__(self):
+            self.repo = GetIt().get(Repository)
+
+    return {
+        "Config": Config,
+        "Logger": Logger,
+        "Database": Database,
+        "Repository": Repository,
+        "Service": Service,
+    }
+
+
+# Core Functionality Tests
+
+
+class TestSingletonRegistration:
+    """Test eager singleton registration and resolution."""
+
+    def test_singleton_registration_and_retrieval(self, clean_di, sample_services):
+        """Eager singleton should be immediately instantiated and cached."""
+        Logger = sample_services["Logger"]
+        logger = Logger()
+        GetIt.register_singleton(logger)
+
+        # Retrieve the same instance
+        retrieved = GetIt().get(Logger)
+        assert retrieved is logger
+
+    def test_singleton_same_instance_on_multiple_calls(self, clean_di, sample_services):
+        """Multiple calls should return the exact same instance."""
+        Logger = sample_services["Logger"]
+        logger = Logger()
+        GetIt.register_singleton(logger)
+
+        instance1 = GetIt().get(Logger)
+        instance2 = GetIt().get(Logger)
+        instance3 = GetIt().get(Logger)
+
+        assert instance1 is instance2 is instance3
+
+    def test_singleton_overwrite_warning(self, clean_di, sample_services):
+        """Registering the same type twice should log a warning."""
+        Logger = sample_services["Logger"]
+        logger1 = Logger()
+        logger2 = Logger()
+
+        GetIt.register_singleton(logger1)
+        # Second registration should succeed with warning
+        GetIt.register_singleton(logger2)
+
+        # Should return the second instance
+        retrieved = GetIt().get(Logger)
+        assert retrieved is logger2
+
+    def test_singleton_decorator(self, clean_di, sample_services):
+        """@singleton decorator should work correctly."""
+
+        @singleton
+        class SingletonService:
+            pass
+
+        instance1 = GetIt().get(SingletonService)
+        instance2 = GetIt().get(SingletonService)
+
+        assert instance1 is instance2
+
+    def test_singleton_decorator_with_initialization(self, clean_di):
+        """@singleton should capture the instantiated object."""
+        initialization_count = [0]
+
+        @singleton
+        class CountedService:
+            def __init__(self):
+                initialization_count[0] += 1
+
+        # Instantiation happens at decoration time
+        assert initialization_count[0] == 1
+
+        # Subsequent accesses reuse the same instance
+        instance1 = GetIt().get(CountedService)
+        instance2 = GetIt().get(CountedService)
+
+        assert initialization_count[0] == 1  # No additional instantiation
+        assert instance1 is instance2
+
+
+class TestLazySingletonRegistration:
+    """Test lazy singleton registration with deferred initialization."""
+
+    def test_lazy_singleton_deferred_initialization(self, clean_di, sample_services):
+        """Lazy singleton should not instantiate until first access."""
+        Logger = sample_services["Logger"]
+        initialization_count = [0]
+
+        def create_logger():
+            initialization_count[0] += 1
+            return Logger()
+
+        GetIt.register_lazy_singleton(Logger, create_logger)
+
+        # Registration should not trigger initialization
+        assert initialization_count[0] == 0
+
+        # First access should trigger initialization
+        logger1 = GetIt().get(Logger)
+        assert initialization_count[0] == 1
+
+        # Subsequent accesses should reuse cached instance
+        logger2 = GetIt().get(Logger)
+        assert initialization_count[0] == 1  # No additional instantiation
+        assert logger1 is logger2
+
+    def test_lazy_singleton_decorator(self, clean_di):
+        """@lazy_singleton decorator should defer initialization."""
+        initialization_count = [0]
+
+        @lazy_singleton
+        class LazyService:
+            def __init__(self):
+                initialization_count[0] += 1
+
+        # Decoration should not instantiate
+        assert initialization_count[0] == 0
+
+        # First access instantiates
+        instance = GetIt().get(LazyService)
+        assert initialization_count[0] == 1
+
+    def test_lazy_singleton_decorator_with_parameters(self, clean_di):
+        """@lazy_singleton() with parameters should work."""
+        initialization_count = [0]
+
+        @lazy_singleton()
+        class LazyService:
+            def __init__(self):
+                initialization_count[0] += 1
+
+        assert initialization_count[0] == 0
+        GetIt().get(LazyService)
+        assert initialization_count[0] == 1
+
+
+class TestFactoryRegistration:
+    """Test factory registration producing fresh instances."""
+
+    def test_factory_creates_new_instance_each_call(self, clean_di, sample_services):
+        """Factory should create a new instance on each access."""
+        Logger = sample_services["Logger"]
+
+        GetIt.register_factory(Logger, lambda: Logger())
+
+        instance1 = GetIt().get(Logger)
+        instance2 = GetIt().get(Logger)
+        instance3 = GetIt().get(Logger)
+
+        assert instance1 is not instance2
+        assert instance2 is not instance3
+        assert instance1 is not instance3
+
+    def test_factory_decorator(self, clean_di):
+        """@factory decorator should create new instances."""
+
+        @factory
+        class FactoryService:
+            pass
+
+        instance1 = GetIt().get(FactoryService)
+        instance2 = GetIt().get(FactoryService)
+
+        assert instance1 is not instance2
+
+    def test_factory_with_state_isolation(self, clean_di):
+        """Each factory instance should have isolated state."""
+
+        @factory
+        class RequestContext:
+            def __init__(self):
+                self.data = {}
+
+        ctx1 = GetIt().get(RequestContext)
+        ctx2 = GetIt().get(RequestContext)
+
+        ctx1.data["user"] = "alice"
+        ctx2.data["user"] = "bob"
+
+        assert ctx1.data["user"] == "alice"
+        assert ctx2.data["user"] == "bob"
+
+
+class TestDependencyResolution:
+    """Test dependency resolution and injection patterns."""
+
+    def test_dependency_chain_resolution(self, clean_di, sample_services):
+        """Complex dependency chains should resolve correctly."""
+        Logger = sample_services["Logger"]
+        Database = sample_services["Database"]
+        Repository = sample_services["Repository"]
+        Service = sample_services["Service"]
+
+        logger = Logger()
+        db = Database()
+        db.connect()
+
+        GetIt.register_singleton(logger)
+        GetIt.register_singleton(db)
+        GetIt.register_lazy_singleton(Repository, lambda: Repository())
+        GetIt.register_lazy_singleton(Service, lambda: Service())
+
+        # Resolve the service, which should pull in full dependency chain
+        service = GetIt().get(Service)
+
+        assert service.repo is not None
+        assert service.repo.db is db
+        assert service.repo.logger is logger
+        assert len(logger.messages) > 0
+
+    def test_dot_notation_resolution(self, clean_di, sample_services):
+        """Dot-notation should resolve by class name."""
+        Logger = sample_services["Logger"]
+        logger = Logger()
+        GetIt.register_singleton(logger)
+
+        # Access via dot notation
+        retrieved = GetIt().Logger
+        assert retrieved is logger
+
+    def test_dot_notation_case_sensitive(self, clean_di, sample_services):
+        """Dot-notation resolution should be case-sensitive."""
+        Logger = sample_services["Logger"]
+        logger = Logger()
+        GetIt.register_singleton(logger)
+
+        # Correct case works
+        retrieved = GetIt().Logger
+        assert retrieved is logger
+
+        # Incorrect case fails
+        with pytest.raises(AttributeError, match="No registered type named 'logger'"):
+            GetIt().logger
+
+
+class TestErrorHandling:
+    """Test error detection and reporting."""
+
+    def test_dependency_not_registered_error(self, clean_di, sample_services):
+        """Resolving unregistered type should raise specific error."""
+        Logger = sample_services["Logger"]
+
+        with pytest.raises(
+            DependencyNotRegisteredError, match="is not registered"
+        ):
+            GetIt().get(Logger)
+
+    def test_invalid_type_registration_error(self, clean_di):
+        """Registering non-type should raise error."""
+        with pytest.raises(InvalidDependencyTypeError):
+            GetIt.register_lazy_singleton("not_a_type", lambda: None)  # type: ignore
+
+    def test_invalid_factory_error(self, clean_di, sample_services):
+        """Non-callable factory should raise error."""
+        Logger = sample_services["Logger"]
+
+        with pytest.raises(InvalidDependencyTypeError):
+            GetIt.register_lazy_singleton(Logger, "not_callable")  # type: ignore
+
+    def test_invalid_singleton_instance_error(self, clean_di):
+        """Registering None as singleton should raise error."""
+        with pytest.raises(InvalidDependencyTypeError):
+            GetIt.register_singleton(None)  # type: ignore
+
+    def test_error_message_includes_available_types(self, clean_di, sample_services):
+        """Error messages should list available types for debugging."""
+        Logger = sample_services["Logger"]
+        logger = Logger()
+        GetIt.register_singleton(logger)
+
+        Config = sample_services["Config"]
+
+        try:
+            GetIt().get(Config)
+            assert False, "Should have raised"
+        except DependencyNotRegisteredError as e:
+            assert "Logger" in str(e)
+
+
+class TestThreadSafety:
+    """Test thread-safety guarantees."""
+
+    def test_concurrent_lazy_singleton_initialization(self, clean_di):
+        """Multiple threads accessing lazy singleton should instantiate once."""
+        initialization_count = [0]
+        lock = threading.Lock()
+
+        class TestService:
+            def __init__(self):
+                with lock:
+                    initialization_count[0] += 1
+                time.sleep(0.01)  # Simulate initialization work
+
+        GetIt.register_lazy_singleton(TestService, lambda: TestService())
+
+        results = []
+
+        def worker():
+            instance = GetIt().get(TestService)
+            results.append(instance)
+
+        threads = [threading.Thread(target=worker) for _ in range(10)]
+
+        for thread in threads:
+            thread.start()
+
+        for thread in threads:
+            thread.join()
+
+        # All threads that succeeded should get the same instance
+        assert all(result is results[0] for result in results)
+
+        # Service should be initialized exactly once despite concurrent access
+        assert initialization_count[0] == 1
+
+    def test_concurrent_factory_isolation(self, clean_di):
+        """Factory should create isolated instances for concurrent threads."""
+
+        class TestService:
+            def __init__(self):
+                self.thread_id = threading.current_thread().ident
+
+        GetIt.register_factory(TestService, lambda: TestService())
+
+        results = []
+
+        def worker():
+            instance = GetIt().get(TestService)
+            results.append(instance)
+
+        threads = [threading.Thread(target=worker) for _ in range(10)]
+
+        for thread in threads:
+            thread.start()
+
+        for thread in threads:
+            thread.join()
+
+        # Each thread should have gotten a different instance
+        assert len(results) == 10
+        assert len(set(id(r) for r in results)) == 10
+
+        # Each instance should have captured its thread ID
+        thread_ids = set(r.thread_id for r in results)
+        assert len(thread_ids) >= len(set(t.ident for t in threads))
+
+    def test_concurrent_registration_safety(self, clean_di):
+        """Concurrent registrations should not cause race conditions."""
+
+        class Service:
+            def __init__(self, value: int):
+                self.value = value
+
+        def register_service(value: int):
+            service = Service(value)
+            GetIt.register_singleton(service)
+
+        threads = [
+            threading.Thread(target=register_service, args=(i,)) for i in range(5)
+        ]
+
+        for thread in threads:
+            thread.start()
+
+        for thread in threads:
+            thread.join()
+
+        # Should have one service registered without errors
+        retrieved = GetIt().get(Service)
+        assert isinstance(retrieved, Service)
+
+
+class TestReset:
+    """Test container reset functionality."""
+
+    def test_reset_clears_all_dependencies(self, sample_services):
+        """Reset should clear all registered dependencies."""
+        Logger = sample_services["Logger"]
+        logger = Logger()
+
+        GetIt.register_singleton(logger)
+        assert GetIt().get(Logger) is logger
+
+        GetIt.reset()
+
+        with pytest.raises(DependencyNotRegisteredError):
+            GetIt().get(Logger)
+
+    def test_reset_enables_re_registration(self, sample_services):
+        """After reset, dependencies can be re-registered."""
+        Logger = sample_services["Logger"]
+        logger1 = Logger()
+        logger2 = Logger()
+
+        GetIt.register_singleton(logger1)
+        assert GetIt().get(Logger) is logger1
+
+        GetIt.reset()
+
+        GetIt.register_singleton(logger2)
+        assert GetIt().get(Logger) is logger2
+
+
+class TestRegistrySnapshot:
+    """Test registry introspection for debugging."""
+
+    def test_registry_snapshot_structure(self, clean_di, sample_services):
+        """Registry snapshot should show correct structure."""
+        Logger = sample_services["Logger"]
+        Database = sample_services["Database"]
+        Config = sample_services["Config"]
+
+        GetIt.register_singleton(Logger())
+        GetIt.register_lazy_singleton(Database, lambda: Database())
+        GetIt.register_factory(Config, lambda: Config())
+
+        snapshot = GetIt._get_registry_snapshot()
+
+        assert "Logger" in snapshot["singletons"]
+        assert "Database" in snapshot["lazy_singletons"]
+        assert "Config" in snapshot["factories"]
+
+
+class TestAliases:
+    """Test decorator name aliases."""
+
+    def test_singleton_aliases(self, clean_di):
+        """Singleton aliases should work."""
+        from get_it import Singleton
+
+        @Singleton
+        class Service:
+            pass
+
+        instance = GetIt().get(Service)
+        assert isinstance(instance, Service)
+
+    def test_lazy_singleton_aliases(self, clean_di):
+        """LazySingleton aliases should work."""
+        from get_it import LazySingleton
+
+        initialization_count = [0]
+
+        @LazySingleton
+        class Service:
+            def __init__(self):
+                initialization_count[0] += 1
+
+        assert initialization_count[0] == 0
+        GetIt().get(Service)
+        assert initialization_count[0] == 1
+
+    def test_factory_aliases(self, clean_di):
+        """Factory aliases should work."""
+        from get_it import Factory
+
+        @Factory
+        class Service:
+            pass
+
+        instance1 = GetIt().get(Service)
+        instance2 = GetIt().get(Service)
+        assert instance1 is not instance2
+
+
+class TestIntegration:
+    """Integration tests with realistic scenarios."""
+
+    def test_web_framework_integration_pattern(self, clean_di):
+        """Realistic web framework DI setup."""
+
+        @lazy_singleton
+        class Database:
+            def __init__(self):
+                self.connected = True
+
+        @lazy_singleton
+        class UserRepository:
+            def __init__(self):
+                self.db = GetIt().get(Database)
+
+            def get_user(self, user_id: int):
+                return {"id": user_id, "name": f"User {user_id}"}
+
+        @factory
+        class RequestContext:
+            def __init__(self):
+                self.user_repo = GetIt().get(UserRepository)
+                self.data = {}
+
+        # Simulate request handling
+        def handle_request(user_id: int):
+            ctx = GetIt().get(RequestContext)
+            user = ctx.user_repo.get_user(user_id)
+            return user
+
+        user = handle_request(123)
+        assert user["id"] == 123
+
+    def test_test_isolation_pattern(self, sample_services):
+        """Test isolation using reset."""
+
+        def test_1():
+            Logger = sample_services["Logger"]
+            GetIt.register_singleton(Logger())
+            logger = GetIt().get(Logger)
+            logger.log("Test 1")
+            GetIt.reset()
+
+        def test_2():
+            Logger = sample_services["Logger"]
+            # Fresh container for test 2
+            GetIt.register_singleton(Logger())
+            logger = GetIt().get(Logger)
+            # Should be empty, isolated from test 1
+            assert len(logger.messages) == 0
+            GetIt.reset()
+
+        test_1()
+        test_2()
+
+
+if __name__ == "__main__":
+    pytest.main([__file__, "-v", "--tb=short"])

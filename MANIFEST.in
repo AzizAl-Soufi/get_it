@@ -1,0 +1,5 @@
+include README.md
+include LICENSE
+include ARCHITECTURE.md
+include EXAMPLES.md
+recursive-include get_it py.typed
