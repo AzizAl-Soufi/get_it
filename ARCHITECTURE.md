@@ -16,7 +16,7 @@ The recommended public API is `GetIt.get(ServiceType)`. The class-call, instance
 
 Registry selection and publication occur while holding the reentrant lock, but factory invocation does not. Each in-flight lazy registration has a condition that lets other threads wait without blocking unrelated singleton or factory resolutions. The result is published only if that registration is still current when the factory returns.
 
-A thread-local resolution stack detects recursive resolution and raises `CircularDependencyError` with the cycle path. If a lazy factory raises, its registration remains retryable. If `reset()` or re-registration occurs while a factory runs, the older result is returned to its initiating caller but is not republished over the newer registry state. `GetIt.reset()` clears all maps, wakes lazy waiters, and does not call disposal methods because no disposal protocol exists.
+A thread-local resolution stack detects recursive resolution within one thread. A lock-protected wait-for graph extends this to cross-thread lazy initialization: when threads wait on each other, GetIt raises `CircularDependencyError` instead of deadlocking. If a lazy factory raises, its registration remains retryable and all current waiters receive the same failure. If `reset()` or re-registration occurs while a factory runs, the older result is returned to its initiating caller but is not republished over the newer registry state. `GetIt.reset()` clears all maps, cancels and wakes lazy waiters, and does not call disposal methods because no disposal protocol exists.
 
 ## Threading and lifecycle boundaries
 

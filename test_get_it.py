@@ -761,3 +761,152 @@ class TestReliabilityRegressions:
         slow_thread.join(timeout=1)
         fast_thread.join(timeout=1)
         assert not slow_thread.is_alive()
+
+    def test_cross_thread_circular_dependency_does_not_deadlock(self, clean_di):
+        from get_it import CircularDependencyError
+
+        ready = threading.Barrier(2)
+        errors = []
+
+        class A:
+            pass
+
+        class B:
+            pass
+
+        def create_a():
+            ready.wait(timeout=2)
+            GetIt.get(B)
+            return A()
+
+        def create_b():
+            ready.wait(timeout=2)
+            GetIt.get(A)
+            return B()
+
+        GetIt.register_lazy_singleton(A, create_a)
+        GetIt.register_lazy_singleton(B, create_b)
+
+        def resolve(service):
+            try:
+                GetIt.get(service)
+            except BaseException as exc:
+                errors.append(exc)
+
+        threads = [
+            threading.Thread(target=resolve, args=(A,)),
+            threading.Thread(target=resolve, args=(B,)),
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=2)
+
+        assert all(not thread.is_alive() for thread in threads)
+        assert len(errors) == 2
+        assert all(isinstance(error, CircularDependencyError) for error in errors)
+
+    def test_lazy_factory_failure_wakes_all_waiters(self, clean_di):
+        calls = [0]
+        calls_lock = threading.Lock()
+
+        class Service:
+            pass
+
+        def create():
+            with calls_lock:
+                calls[0] += 1
+            time.sleep(0.01)
+            raise RuntimeError("shared failure")
+
+        GetIt.register_lazy_singleton(Service, create)
+        errors = []
+
+        def resolve():
+            try:
+                GetIt.get(Service)
+            except BaseException as exc:
+                errors.append(exc)
+
+        threads = [threading.Thread(target=resolve) for _ in range(10)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=2)
+
+        assert all(not thread.is_alive() for thread in threads)
+        assert calls[0] == 1
+        assert len(errors) == 10
+        assert all(str(error) == "shared failure" for error in errors)
+
+    def test_reset_cancels_lazy_waiters(self, clean_di):
+        started = threading.Event()
+        release = threading.Event()
+        errors = []
+
+        class Service:
+            pass
+
+        def create():
+            started.set()
+            release.wait(timeout=2)
+            return Service()
+
+        GetIt.register_lazy_singleton(Service, create)
+        owner = threading.Thread(target=lambda: GetIt.get(Service))
+        owner.start()
+        assert started.wait(timeout=1)
+
+        def wait_for_service():
+            try:
+                GetIt.get(Service)
+            except BaseException as exc:
+                errors.append(exc)
+
+        waiter = threading.Thread(target=wait_for_service)
+        waiter.start()
+        time.sleep(0.01)
+        GetIt.reset()
+        waiter.join(timeout=1)
+        release.set()
+        owner.join(timeout=1)
+
+        assert not waiter.is_alive()
+        assert not owner.is_alive()
+        assert len(errors) == 1
+        assert isinstance(errors[0], DependencyNotRegisteredError)
+
+    def test_concurrent_registration_and_reset_stress(self, clean_di):
+        class Service:
+            pass
+
+        errors = []
+        errors_lock = threading.Lock()
+
+        def worker(seed):
+            try:
+                for index in range(100):
+                    if (index + seed) % 3 == 0:
+                        GetIt.register_singleton(Service())
+                    elif (index + seed) % 3 == 1:
+                        GetIt.register_factory(Service, Service)
+                    else:
+                        GetIt.register_lazy_singleton(Service, Service)
+                    if index % 5 == 0:
+                        GetIt.reset()
+            except BaseException as exc:
+                with errors_lock:
+                    errors.append(exc)
+
+        for round_number in range(5):
+            threads = [
+                threading.Thread(target=worker, args=(round_number + seed,))
+                for seed in range(8)
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join(timeout=3)
+            assert all(not thread.is_alive() for thread in threads)
+
+        assert errors == []

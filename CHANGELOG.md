@@ -12,6 +12,9 @@ All notable changes are documented here. The project follows Semantic Versioning
   single lazy publication for concurrent waiters.
 - Prevent stale lazy results from overwriting a reset or re-registration.
 - Protect dot-notation and available-type diagnostics with registry snapshots.
+- Detect cross-thread lazy dependency cycles before they deadlock.
+- Propagate factory failures to current waiters and cancel lazy waiters on reset.
+- Add repeated registration/reset and concurrency stress coverage.
 - Added `CircularDependencyError` with a detected resolution path.
 - Made registration overrides emit `DependencyOverrideWarning`.
 

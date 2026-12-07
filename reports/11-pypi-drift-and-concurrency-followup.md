@@ -12,10 +12,14 @@ The current branch now executes lazy and factory callables outside the global re
 
 Registry name lookups and available-type error messages now use snapshots taken under the registry lock. `reset()` clears in-flight state and wakes waiters. New regression tests cover reset during lazy initialization, re-registration during initialization, and resolution of an unrelated singleton while a slow lazy factory is running.
 
+The hardening pass adds a lock-protected wait-for graph. It detects cycles that span multiple threads, raises `CircularDependencyError`, and prevents the two threads from waiting forever on each other. A failed lazy factory records its exception long enough for all current waiters to receive the same failure. Reset marks in-flight initializations as cancelled and wakes their waiters with `DependencyNotRegisteredError`.
+
 ## Validation
 
-- 37 tests passed on CPython 3.12.3.
-- Combined line/branch coverage: 87.30%.
+- 41 tests passed on CPython 3.12.3.
+- Combined line/branch coverage: 88.92%.
+- The hardening subset passed 20 consecutive repeated runs.
+- Local Python 3.8, 3.9, 3.10, 3.11, and 3.13 interpreters were unavailable; the CI matrix remains the verification path for those interpreters.
 - Ruff passed.
 - mypy passed.
 - `git diff --check` passed.
