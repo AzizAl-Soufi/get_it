@@ -18,18 +18,19 @@ Example:
 """
 
 from get_it.get_it import (
+    CircularDependencyError,
+    DependencyNotRegisteredError,
+    DependencyOverrideWarning,
+    Factory,
     GetIt,
     GetItException,
-    DependencyNotRegisteredError,
     InvalidDependencyTypeError,
-    DependencyOverrideWarning,
-    singleton,
+    LazySingleton,
     Singleton,
+    factory,
     lazy_singleton,
     lazySingleton,
-    LazySingleton,
-    factory,
-    Factory,
+    singleton,
 )
 
 __version__ = "1.0.0"
@@ -49,4 +50,5 @@ __all__ = [
     "DependencyNotRegisteredError",
     "InvalidDependencyTypeError",
     "DependencyOverrideWarning",
+    "CircularDependencyError",
 ]
