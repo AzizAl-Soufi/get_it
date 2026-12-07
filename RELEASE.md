@@ -11,7 +11,7 @@
 - [ ] ARCHITECTURE.md documents current design
 - [ ] EXAMPLES.md shows all use cases
 - [ ] CONTRIBUTING.md is current
-- [x] VERSION updated in `get_it/__init__.py` and `pyproject.toml` to `1.1.0rc1`
+- [ ] VERSION updated in `get_it/__init__.py` (currently 1.0.0)
 - [ ] pyproject.toml version matches package version
 - [ ] CHANGELOG.md updated with release notes
 
@@ -195,7 +195,7 @@ git push origin v1.0.0
 
 ## Version Management
 
-Current version: **1.1.0rc1**
+Current version: **1.0.0**
 
 For future releases:
 - Patch (1.0.1): Bug fixes only
