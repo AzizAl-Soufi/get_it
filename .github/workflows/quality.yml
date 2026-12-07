@@ -13,7 +13,10 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.8", "3.9", "3.10", "3.11", "3.12", "3.13"]
-    runs-on: ubuntu-latest
+    # Ubuntu latest can advance beyond the runner images supported by the
+    # oldest interpreters in this matrix. Keep the compatibility matrix on a
+    # stable image with setup-python builds for Python 3.8 and 3.9.
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -24,7 +27,7 @@ jobs:
       - run: python -m pytest -q
 
   quality:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -39,7 +42,7 @@ jobs:
       - run: python -m pip_audit --local
 
   fastapi:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
