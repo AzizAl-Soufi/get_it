@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "getit-python"
-version = "1.0.0"
+version = "1.0.2"
 description = "Service locator and dependency injection container for Python with thread-safe lifecycles"
 readme = {file = "README.md", content-type = "text/markdown"}
 requires-python = ">=3.8"
