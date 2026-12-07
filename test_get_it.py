@@ -10,21 +10,20 @@ This test suite demonstrates staff-level testing practices including:
 - Integration testing patterns
 """
 
-import pytest
 import threading
 import time
 from typing import List
 
-from get_it import (
-    GetIt,
-    singleton,
-    lazy_singleton,
-    factory,
-    GetItException,
-    DependencyNotRegisteredError,
-    InvalidDependencyTypeError,
-)
+import pytest
 
+from get_it import (
+    DependencyNotRegisteredError,
+    GetIt,
+    InvalidDependencyTypeError,
+    factory,
+    lazy_singleton,
+    singleton,
+)
 
 # Test Fixtures
 
@@ -205,7 +204,7 @@ class TestLazySingletonRegistration:
         assert initialization_count[0] == 0
 
         # First access instantiates
-        instance = GetIt().get(LazyService)
+        GetIt().get(LazyService)
         assert initialization_count[0] == 1
 
     def test_lazy_singleton_decorator_with_parameters(self, clean_di):
@@ -610,3 +609,84 @@ class TestIntegration:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v", "--tb=short"])
+
+
+class TestReliabilityRegressions:
+    """Regression coverage for lifecycle and concurrency edge cases."""
+
+    def test_lazy_singleton_waiters_do_not_observe_empty_registry(self, clean_di):
+        barrier = threading.Barrier(10)
+        calls = [0]
+        calls_lock = threading.Lock()
+
+        class Service:
+            def __init__(self):
+                with calls_lock:
+                    calls[0] += 1
+                time.sleep(0.01)
+
+        GetIt.register_lazy_singleton(Service, Service)
+        results = []
+        errors = []
+
+        def worker():
+            try:
+                barrier.wait()
+                results.append(GetIt.get(Service))
+            except BaseException as exc:  # make thread failures visible to pytest
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker) for _ in range(10)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        assert errors == []
+        assert len(results) == 10
+        assert len({id(item) for item in results}) == 1
+        assert calls[0] == 1
+
+    def test_failed_lazy_initialization_can_be_retried(self, clean_di):
+        attempts = [0]
+
+        class Service:
+            pass
+
+        def create():
+            attempts[0] += 1
+            if attempts[0] == 1:
+                raise RuntimeError("temporary failure")
+            return Service()
+
+        GetIt.register_lazy_singleton(Service, create)
+        with pytest.raises(RuntimeError, match="temporary failure"):
+            GetIt.get(Service)
+        assert isinstance(GetIt.get(Service), Service)
+        assert attempts[0] == 2
+
+    def test_circular_dependency_is_reported(self, clean_di):
+        class A:
+            def __init__(self):
+                GetIt.get(B)
+
+        class B:
+            def __init__(self):
+                GetIt.get(A)
+
+        from get_it import CircularDependencyError
+
+        GetIt.register_lazy_singleton(A, A)
+        GetIt.register_lazy_singleton(B, B)
+        with pytest.raises(CircularDependencyError, match="A.*B.*A"):
+            GetIt.get(A)
+
+    def test_override_emits_public_warning(self, clean_di):
+        from get_it import DependencyOverrideWarning
+
+        class Service:
+            pass
+
+        GetIt.register_singleton(Service())
+        with pytest.warns(DependencyOverrideWarning):
+            GetIt.register_factory(Service, Service)

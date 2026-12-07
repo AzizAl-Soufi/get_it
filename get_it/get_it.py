@@ -47,11 +47,10 @@ from __future__ import annotations
 
 import logging
 import threading
-from typing import Type, TypeVar, Callable, Any, Dict, overload, Optional, List
-from functools import wraps
+import warnings
+from typing import Any, Callable, Dict, List, Optional, Type, TypeVar, cast, overload
 
-
-_T = TypeVar("T")
+T = TypeVar("T")
 _logger = logging.getLogger(__name__)
 
 
@@ -72,7 +71,10 @@ class InvalidDependencyTypeError(GetItException):
 
 class DependencyOverrideWarning(UserWarning):
     """Warning issued when a dependency registration is overwritten."""
-    pass
+
+
+class CircularDependencyError(GetItException):
+    """Raised when resolving a dependency recursively reaches the same type."""
 
 
 class _GetItMeta(type):
@@ -101,6 +103,7 @@ class _GetItMeta(type):
     _factories: Dict[Type[Any], Callable[..., Any]] = {}
     _lock = threading.RLock()
     _locator_instance: Optional[GetIt] = None
+    _resolution_state = threading.local()
 
     @overload
     def __call__(cls) -> GetIt:
@@ -108,15 +111,15 @@ class _GetItMeta(type):
         ...
 
     @overload
-    def __call__(cls, type_to_fetch: Type[_T]) -> _T:
+    def __call__(cls, type_to_fetch: Type[T]) -> T:
         """Resolve a registered dependency by type."""
         ...
 
     @overload
     def __call__(
         cls,
-        type_to_fetch: Type[_T],
-        factory: Callable[..., _T],
+        type_to_fetch: Type[T],
+        factory: Callable[..., T],
     ) -> None:
         """Register a lazy singleton with a factory function."""
         ...
@@ -141,9 +144,10 @@ class _GetItMeta(type):
         """
         # Mode 1: Locator initialization
         if not args and not kwargs:
-            if cls._locator_instance is None:
-                cls._locator_instance = super().__call__()
-            return cls._locator_instance
+            with cls._lock:
+                if cls._locator_instance is None:
+                    cls._locator_instance = super().__call__()
+                return cls._locator_instance
 
         # Extract and validate arguments
         if not args:
@@ -194,10 +198,15 @@ class _GetItMeta(type):
 
         with cls._lock:
             instance_type = type(instance)
-            if instance_type in cls._singletons or instance_type in cls._lazy_singletons:
-                _logger.warning(
-                    f"Overwriting registered singleton for type '{instance_type.__name__}'. "
-                    f"Previous registration will be replaced."
+            if (
+                instance_type in cls._singletons
+                or instance_type in cls._lazy_singletons
+                or instance_type in cls._factories
+            ):
+                warnings.warn(
+                    f"Overwriting registration for type '{instance_type.__name__}'.",
+                    DependencyOverrideWarning,
+                    stacklevel=2,
                 )
 
             cls._singletons[instance_type] = instance
@@ -209,8 +218,8 @@ class _GetItMeta(type):
 
     def register_lazy_singleton(
         cls,
-        type_to_register: Type[_T],
-        factory: Callable[..., _T],
+        type_to_register: Type[T],
+        factory: Callable[..., T],
     ) -> None:
         """
         Register a factory function to build a singleton upon first access.
@@ -245,6 +254,16 @@ class _GetItMeta(type):
             )
 
         with cls._lock:
+            if (
+                type_to_register in cls._singletons
+                or type_to_register in cls._lazy_singletons
+                or type_to_register in cls._factories
+            ):
+                warnings.warn(
+                    f"Overwriting registration for type '{type_to_register.__name__}'.",
+                    DependencyOverrideWarning,
+                    stacklevel=2,
+                )
             cls._lazy_singletons[type_to_register] = factory
             # Ensure the type is not registered as singleton or factory
             cls._singletons.pop(type_to_register, None)
@@ -257,8 +276,8 @@ class _GetItMeta(type):
 
     def register_factory(
         cls,
-        type_to_register: Type[_T],
-        factory: Callable[..., _T],
+        type_to_register: Type[T],
+        factory: Callable[..., T],
     ) -> None:
         """
         Register a factory to produce a fresh instance on every resolution.
@@ -290,6 +309,16 @@ class _GetItMeta(type):
             )
 
         with cls._lock:
+            if (
+                type_to_register in cls._singletons
+                or type_to_register in cls._lazy_singletons
+                or type_to_register in cls._factories
+            ):
+                warnings.warn(
+                    f"Overwriting registration for type '{type_to_register.__name__}'.",
+                    DependencyOverrideWarning,
+                    stacklevel=2,
+                )
             cls._factories[type_to_register] = factory
             # Ensure the type is not registered as singleton or lazy singleton
             cls._singletons.pop(type_to_register, None)
@@ -300,7 +329,7 @@ class _GetItMeta(type):
                 f"with factory: {factory.__qualname__ if hasattr(factory, '__qualname__') else 'lambda'}"
             )
 
-    def get(cls, type_to_fetch: Type[_T]) -> _T:
+    def get(cls, type_to_fetch: Type[T]) -> T:
         """
         Retrieve a registered dependency by its type.
 
@@ -345,62 +374,54 @@ class _GetItMeta(type):
             cls._factories.clear()
             _logger.debug("GetIt container reset: all dependencies cleared")
 
-    def _resolve(cls, type_to_fetch: Type[_T]) -> _T:
-        """
-        Resolve a dependency using the registered lifecycle strategy.
+    def _resolve(cls, type_to_fetch: Type[T]) -> T:
+        """Resolve a dependency atomically and report recursive resolution clearly."""
+        if not isinstance(type_to_fetch, type):
+            raise InvalidDependencyTypeError(
+                f"Dependency must be a type, got {type(type_to_fetch).__name__}"
+            )
 
-        Resolution follows a priority order:
-        1. Check active singletons (eager initialization)
-        2. Check lazy singletons using double-checked locking
-        3. Check factories
-        4. Raise error if not found
+        resolving = getattr(cls._resolution_state, "types", None)
+        if resolving is None:
+            resolving = []
+            cls._resolution_state.types = resolving
+        if type_to_fetch in resolving:
+            cycle = " -> ".join(t.__qualname__ for t in resolving + [type_to_fetch])
+            raise CircularDependencyError(f"Circular dependency detected: {cycle}")
 
-        The double-checked locking pattern in step 2 ensures that lazy singleton
-        factories are invoked exactly once, even under concurrent access.
-
-        Args:
-            type_to_fetch: The type of dependency to resolve.
-
-        Returns:
-            An instance of type_to_fetch according to its registered lifecycle.
-
-        Raises:
-            DependencyNotRegisteredError: If type_to_fetch is not registered.
-        """
-        # Check eager singletons (no lock needed for read)
-        if type_to_fetch in cls._singletons:
-            _logger.debug(f"Resolved singleton: {type_to_fetch.__qualname__}")
-            return cls._singletons[type_to_fetch]
-
-        # Check lazy singletons with double-checked locking
-        if type_to_fetch in cls._lazy_singletons:
+        resolving.append(type_to_fetch)
+        try:
+            # Keep registry selection and lazy initialization atomic.  The previous
+            # implementation removed a lazy factory before publishing its instance,
+            # so waiting threads could observe neither registration and fail.
             with cls._lock:
-                # Recheck under lock in case another thread initialized it
+                if type_to_fetch in cls._singletons:
+                    return cast(T, cls._singletons[type_to_fetch])
                 if type_to_fetch in cls._lazy_singletons:
                     factory = cls._lazy_singletons.pop(type_to_fetch)
-                    instance = factory()
+                    try:
+                        instance = factory()
+                    except Exception:
+                        # A failed initialization must remain retryable.
+                        cls._lazy_singletons[type_to_fetch] = factory
+                        raise
                     cls._singletons[type_to_fetch] = instance
-                    _logger.debug(f"Initialized lazy singleton: {type_to_fetch.__qualname__}")
-                    return instance
-            return cls._singletons[type_to_fetch]
+                    return cast(T, instance)
+                if type_to_fetch in cls._factories:
+                    return cast(T, cls._factories[type_to_fetch]())
 
-        # Check factories
-        if type_to_fetch in cls._factories:
-            instance = cls._factories[type_to_fetch]()
-            _logger.debug(f"Created factory instance: {type_to_fetch.__qualname__}")
-            return instance
-
-        # Dependency not found
-        available_types = _get_available_types(cls)
-        raise DependencyNotRegisteredError(
-            f"Dependency Error: Type '{type_to_fetch.__qualname__}' is not registered. "
-            f"Available types: {available_types if available_types else 'none'}"
-        )
-
-    @overload
-    def __getattr__(cls, name: str) -> Any:
-        """Support for dot-notation dependency access with type hints."""
-        ...
+            available_types = _get_available_types(cls)
+            raise DependencyNotRegisteredError(
+                f"Dependency Error: Type '{type_to_fetch.__qualname__}' is not registered. "
+                f"Available types: {available_types if available_types else 'none'}"
+            )
+        finally:
+            resolving.pop()
+            if not resolving:
+                try:
+                    del cls._resolution_state.types
+                except AttributeError:
+                    pass
 
     def __getattr__(cls, name: str) -> Any:
         """
@@ -479,7 +500,7 @@ def _get_available_types(metaclass: _GetItMeta) -> str:
     return ", ".join(sorted([t.__name__ for t in all_types]))
 
 
-def _validate_target_class(target_class: Optional[Type[_T]]) -> None:
+def _validate_target_class(target_class: Optional[Type[T]]) -> None:
     """
     Validate that a class is a proper type suitable for registration.
 
@@ -498,18 +519,18 @@ def _validate_target_class(target_class: Optional[Type[_T]]) -> None:
 
 
 @overload
-def singleton(target_class: Type[_T]) -> Type[_T]:
+def singleton(target_class: Type[T]) -> Type[T]:
     """Register a class as an immediately-instantiated singleton."""
     ...
 
 
 @overload
-def singleton() -> Callable[[Type[_T]], Type[_T]]:
+def singleton() -> Callable[[Type[T]], Type[T]]:
     """Return a decorator for singleton registration."""
     ...
 
 
-def singleton(target_class: Optional[Type[_T]] = None) -> Any:
+def singleton(target_class: Optional[Type[T]] = None) -> Any:
     """
     Decorator to register a class as a globally shared, eager-loaded singleton.
 
@@ -553,7 +574,7 @@ def singleton(target_class: Optional[Type[_T]] = None) -> Any:
         GetIt.register_singleton(Config())
     """
 
-    def wrapper(inner_class: Type[_T]) -> Type[_T]:
+    def wrapper(inner_class: Type[T]) -> Type[T]:
         _validate_target_class(inner_class)
         instance = inner_class()
         GetIt.register_singleton(instance)
@@ -567,18 +588,18 @@ def singleton(target_class: Optional[Type[_T]] = None) -> Any:
 
 
 @overload
-def lazy_singleton(target_class: Type[_T]) -> Type[_T]:
+def lazy_singleton(target_class: Type[T]) -> Type[T]:
     """Register a class as a deferred lazy singleton."""
     ...
 
 
 @overload
-def lazy_singleton() -> Callable[[Type[_T]], Type[_T]]:
+def lazy_singleton() -> Callable[[Type[T]], Type[T]]:
     """Return a decorator for lazy singleton registration."""
     ...
 
 
-def lazy_singleton(target_class: Optional[Type[_T]] = None) -> Any:
+def lazy_singleton(target_class: Optional[Type[T]] = None) -> Any:
     """
     Decorator to register a class as a deferred lazy singleton.
 
@@ -625,7 +646,7 @@ def lazy_singleton(target_class: Optional[Type[_T]] = None) -> Any:
         GetIt.register_lazy_singleton(DatabaseService, lambda: DatabaseService())
     """
 
-    def wrapper(inner_class: Type[_T]) -> Type[_T]:
+    def wrapper(inner_class: Type[T]) -> Type[T]:
         _validate_target_class(inner_class)
         GetIt.register_lazy_singleton(
             inner_class,
@@ -641,18 +662,18 @@ def lazy_singleton(target_class: Optional[Type[_T]] = None) -> Any:
 
 
 @overload
-def factory(target_class: Type[_T]) -> Type[_T]:
+def factory(target_class: Type[T]) -> Type[T]:
     """Register a class as a factory for fresh instances."""
     ...
 
 
 @overload
-def factory() -> Callable[[Type[_T]], Type[_T]]:
+def factory() -> Callable[[Type[T]], Type[T]]:
     """Return a decorator for factory registration."""
     ...
 
 
-def factory(target_class: Optional[Type[_T]] = None) -> Any:
+def factory(target_class: Optional[Type[T]] = None) -> Any:
     """
     Decorator to register a class as a factory for fresh instances.
 
@@ -695,7 +716,7 @@ def factory(target_class: Optional[Type[_T]] = None) -> Any:
         GetIt.register_factory(RequestContext, lambda: RequestContext())
     """
 
-    def wrapper(inner_class: Type[_T]) -> Type[_T]:
+    def wrapper(inner_class: Type[T]) -> Type[T]:
         _validate_target_class(inner_class)
         GetIt.register_factory(
             inner_class,
@@ -817,7 +838,7 @@ class GetIt(metaclass=_GetItMeta):
             # Test code here
     """
 
-    def __call__(self, type_to_fetch: Type[_T]) -> _T:
+    def __call__(self, type_to_fetch: Type[T]) -> T:
         """
         Resolve a dependency using instance call syntax.
 
@@ -867,4 +888,5 @@ __all__ = [
     "DependencyNotRegisteredError",
     "InvalidDependencyTypeError",
     "DependencyOverrideWarning",
+    "CircularDependencyError",
 ]

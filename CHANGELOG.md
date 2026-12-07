@@ -5,6 +5,18 @@ All notable changes to the GetIt project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Fixed a concurrent lazy-singleton publication race.
+- Added circular dependency diagnostics and retry-safe lazy initialization failures.
+- Made registration overrides emit `DependencyOverrideWarning`.
+
+### Changed
+
+- Added CI, packaging validation, security guidance, and accurate examples.
+
 ## [1.0.0] - 2026-06-18
 
 ### Added
