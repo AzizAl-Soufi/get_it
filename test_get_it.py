@@ -690,3 +690,74 @@ class TestReliabilityRegressions:
         GetIt.register_singleton(Service())
         with pytest.warns(DependencyOverrideWarning):
             GetIt.register_factory(Service, Service)
+
+    def test_reset_during_lazy_initialization_does_not_republish(self, clean_di):
+        started = threading.Event()
+
+        class Service:
+            pass
+
+        def create():
+            started.set()
+            GetIt.reset()
+            return Service()
+
+        GetIt.register_lazy_singleton(Service, create)
+        assert isinstance(GetIt.get(Service), Service)
+        with pytest.raises(DependencyNotRegisteredError):
+            GetIt.get(Service)
+        assert started.is_set()
+
+    def test_reregistration_during_lazy_initialization_wins(self, clean_di):
+        from get_it import DependencyOverrideWarning
+
+        class Service:
+            def __init__(self, value: str):
+                self.value = value
+
+        def replacement():
+            return Service("new")
+
+        def create():
+            with pytest.warns(DependencyOverrideWarning):
+                GetIt.register_lazy_singleton(Service, replacement)
+            return Service("old")
+
+        GetIt.register_lazy_singleton(Service, create)
+        assert GetIt.get(Service).value == "old"
+        assert GetIt.get(Service).value == "new"
+
+    def test_factory_resolution_does_not_block_unrelated_singleton(self, clean_di):
+        started = threading.Event()
+        release = threading.Event()
+        singleton_ready = threading.Event()
+
+        class SlowService:
+            pass
+
+        class FastService:
+            pass
+
+        def create_slow():
+            started.set()
+            release.wait(timeout=2)
+            return SlowService()
+
+        GetIt.register_lazy_singleton(SlowService, create_slow)
+        GetIt.register_singleton(FastService())
+
+        slow_thread = threading.Thread(target=lambda: GetIt.get(SlowService))
+        slow_thread.start()
+        assert started.wait(timeout=1)
+
+        def resolve_fast():
+            GetIt.get(FastService)
+            singleton_ready.set()
+
+        fast_thread = threading.Thread(target=resolve_fast)
+        fast_thread.start()
+        assert singleton_ready.wait(timeout=1)
+        release.set()
+        slow_thread.join(timeout=1)
+        fast_thread.join(timeout=1)
+        assert not slow_thread.is_alive()

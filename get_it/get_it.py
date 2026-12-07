@@ -10,8 +10,8 @@ and provide clean dot-notation access for resolved dependencies. All operations
 are protected by lock mechanisms to guarantee thread safety under concurrent load.
 
 Key Features:
-- Thread-safe singleton caching with double-checked locking
-- Memory-efficient lazy initialization with factory purging
+- Thread-safe singleton caching with per-registration initialization state
+- Lazy initialization outside the global registry lock
 - Flexible declarative and imperative registration patterns
 - Full type hint support for IDE autocomplete and static analysis
 - Zero circular import overhead through runtime resolution
@@ -37,10 +37,9 @@ Example:
         service = GetIt().get(DatabaseService)
 
 Thread Safety:
-    All registration and resolution operations use double-checked locking
-    to prevent race conditions during concurrent initialization. The pattern
-    is particularly important for lazy singleton instantiation where the first
-    thread to access an uninitialized dependency should be the sole initializer.
+    Registry mutations and publication are protected by an RLock. Lazy factories
+    run outside that global lock; concurrent resolutions wait on a per-registration
+    condition and receive the one published instance.
 """
 
 from __future__ import annotations
@@ -52,6 +51,14 @@ from typing import Any, Callable, Dict, List, Optional, Type, TypeVar, cast, ove
 
 T = TypeVar("T")
 _logger = logging.getLogger(__name__)
+
+
+class _LazyInitialization:
+    """Track one in-flight lazy initialization and its waiters."""
+
+    def __init__(self, factory: Callable[..., Any], lock: threading.RLock) -> None:
+        self.factory = factory
+        self.condition = threading.Condition(lock)
 
 
 class GetItException(Exception):
@@ -83,7 +90,7 @@ class _GetItMeta(type):
 
     Responsibilities:
     - Manage three separate storage layers (singletons, lazy singletons, factories)
-    - Ensure thread-safe access with double-checked locking
+    - Ensure thread-safe access with a registry lock and per-lazy conditions
     - Provide polymorphic call handling for instance initialization, registration, and resolution
     - Support attribute-based dependency resolution via __getattr__
 
@@ -93,15 +100,15 @@ class _GetItMeta(type):
     under a different strategy will overwrite the previous registration with a warning.
 
     Thread Safety:
-    All write operations use locks to protect against race conditions. Lazy singleton
-    instantiation uses double-checked locking to minimize contention while ensuring
-    that factories are invoked exactly once.
+    Registry mutations and publication use the registry lock. Lazy singleton
+    factories run outside that lock while waiters use a per-registration condition.
     """
 
     _singletons: Dict[Type[Any], Any] = {}
     _lazy_singletons: Dict[Type[Any], Callable[..., Any]] = {}
     _factories: Dict[Type[Any], Callable[..., Any]] = {}
     _lock = threading.RLock()
+    _lazy_initializations: Dict[Type[Any], _LazyInitialization] = {}
     _locator_instance: Optional[GetIt] = None
     _resolution_state = threading.local()
 
@@ -360,7 +367,8 @@ class _GetItMeta(type):
         All cached instances are released and factories are purged.
 
         Thread Safety:
-            This operation acquires the lock and is atomic.
+            This operation acquires the lock, clears registrations atomically, and
+            wakes any lazy initializations that are waiting for publication.
 
         Example:
             @pytest.fixture
@@ -372,6 +380,10 @@ class _GetItMeta(type):
             cls._singletons.clear()
             cls._lazy_singletons.clear()
             cls._factories.clear()
+            in_flight = list(cls._lazy_initializations.values())
+            cls._lazy_initializations.clear()
+            for initialization in in_flight:
+                initialization.condition.notify_all()
             _logger.debug("GetIt container reset: all dependencies cleared")
 
     def _resolve(cls, type_to_fetch: Type[T]) -> T:
@@ -391,30 +403,61 @@ class _GetItMeta(type):
 
         resolving.append(type_to_fetch)
         try:
-            # Keep registry selection and lazy initialization atomic.  The previous
-            # implementation removed a lazy factory before publishing its instance,
-            # so waiting threads could observe neither registration and fail.
-            with cls._lock:
-                if type_to_fetch in cls._singletons:
-                    return cast(T, cls._singletons[type_to_fetch])
-                if type_to_fetch in cls._lazy_singletons:
-                    factory = cls._lazy_singletons.pop(type_to_fetch)
-                    try:
-                        instance = factory()
-                    except Exception:
-                        # A failed initialization must remain retryable.
-                        cls._lazy_singletons[type_to_fetch] = factory
-                        raise
-                    cls._singletons[type_to_fetch] = instance
-                    return cast(T, instance)
-                if type_to_fetch in cls._factories:
-                    return cast(T, cls._factories[type_to_fetch]())
+            lazy_initialization: Optional[_LazyInitialization] = None
+            factory: Optional[Callable[..., Any]] = None
+            while True:
+                with cls._lock:
+                    if type_to_fetch in cls._singletons:
+                        return cast(T, cls._singletons[type_to_fetch])
 
-            available_types = _get_available_types(cls)
-            raise DependencyNotRegisteredError(
-                f"Dependency Error: Type '{type_to_fetch.__qualname__}' is not registered. "
-                f"Available types: {available_types if available_types else 'none'}"
-            )
+                    factory = cls._lazy_singletons.get(type_to_fetch)
+                    if factory is not None:
+                        lazy_initialization = cls._lazy_initializations.get(type_to_fetch)
+                        if lazy_initialization is not None:
+                            lazy_initialization.condition.wait()
+                            continue
+                        lazy_initialization = _LazyInitialization(factory, cls._lock)
+                        cls._lazy_initializations[type_to_fetch] = lazy_initialization
+                        break
+
+                    factory = cls._factories.get(type_to_fetch)
+                    if factory is not None:
+                        break
+
+                    available_types = _get_available_types(cls)
+                    raise DependencyNotRegisteredError(
+                        f"Dependency Error: Type '{type_to_fetch.__qualname__}' is not registered. "
+                        f"Available types: {available_types if available_types else 'none'}"
+                    )
+
+            assert factory is not None
+            if lazy_initialization is None:
+                # Factory registrations are fresh and are deliberately not cached.
+                return cast(T, factory())
+
+            # Lazy factories run outside the registry lock.  This allows unrelated
+            # singleton and factory resolutions to proceed while initialization runs.
+            try:
+                instance = factory()
+            except Exception:
+                with cls._lock:
+                    current = cls._lazy_initializations.get(type_to_fetch)
+                    if current is lazy_initialization:
+                        cls._lazy_initializations.pop(type_to_fetch, None)
+                        lazy_initialization.condition.notify_all()
+                raise
+
+            with cls._lock:
+                current = cls._lazy_initializations.get(type_to_fetch)
+                if current is lazy_initialization:
+                    # A reset or re-registration may have changed the registry while
+                    # the factory ran. Never overwrite that newer state.
+                    if cls._lazy_singletons.get(type_to_fetch) is factory:
+                        cls._lazy_singletons.pop(type_to_fetch, None)
+                        cls._singletons[type_to_fetch] = instance
+                    cls._lazy_initializations.pop(type_to_fetch, None)
+                    lazy_initialization.condition.notify_all()
+            return cast(T, instance)
         finally:
             resolving.pop()
             if not resolving:
@@ -449,11 +492,8 @@ class _GetItMeta(type):
         Example:
             service = GetIt().DatabaseService  # Searches by class name
         """
-        all_registered_types = (
-            list(cls._singletons.keys())
-            + list(cls._lazy_singletons.keys())
-            + list(cls._factories.keys())
-        )
+        with cls._lock:
+            all_registered_types = _get_registered_types_snapshot(cls)
 
         for type_key in all_registered_types:
             if type_key.__name__ == name:
@@ -490,14 +530,20 @@ def _get_available_types(metaclass: _GetItMeta) -> str:
     Returns:
         A comma-separated string of registered type names, or 'none' if empty.
     """
-    all_types = (
+    with metaclass._lock:
+        all_types = _get_registered_types_snapshot(metaclass)
+    if not all_types:
+        return "none"
+    return ", ".join(sorted([t.__name__ for t in all_types]))
+
+
+def _get_registered_types_snapshot(metaclass: _GetItMeta) -> List[Type[Any]]:
+    """Return registered types; callers should hold the registry lock."""
+    return (
         list(metaclass._singletons.keys())
         + list(metaclass._lazy_singletons.keys())
         + list(metaclass._factories.keys())
     )
-    if not all_types:
-        return "none"
-    return ", ".join(sorted([t.__name__ for t in all_types]))
 
 
 def _validate_target_class(target_class: Optional[Type[T]]) -> None:
@@ -610,14 +656,14 @@ def lazy_singleton(target_class: Optional[Type[T]] = None) -> Any:
     Lifecycle:
     - Registration: Decorator stores the type and factory lambda (no instantiation)
     - Lazy Access: Upon first resolution, the factory is invoked exactly once
-    - Caching: The factory is purged and the instance is cached in _singletons
+    - Caching: The factory is replaced by the instance in _singletons after success
     - Subsequent Access: Returns the cached instance
     - Memory: The instance lives for the entire application lifetime
 
     Thread Safety:
-        The first-access instantiation is protected by double-checked locking.
-        If multiple threads attempt resolution concurrently, exactly one will
-        invoke the factory, and all threads receive the same cached instance.
+        The first-access factory runs outside the global registry lock. If multiple
+        threads resolve concurrently, exactly one invokes the factory and waiters
+        receive the same cached instance after publication.
 
     Args:
         target_class: The class to register. If None, returns a parameterized decorator.
@@ -747,10 +793,9 @@ class GetIt(metaclass=_GetItMeta):
     operations to the metaclass state. The architecture completely eliminates
     circular import problems by deferring dependency resolution to runtime.
 
-    The implementation is fully thread-safe, utilizing double-checked locking
-    and reentrancy-safe locks (RLock) to handle concurrent access in WSGI/ASGI
-    environments. Memory management is strict: factory functions are purged after
-    lazy singleton instantiation to minimize the footprint.
+    The implementation protects registry state with an RLock. Lazy factories run
+    outside that global lock, while per-registration conditions ensure one
+    initializer and consistent publication for concurrent WSGI/ASGI access.
 
     Public API - Class Methods:
 
@@ -795,10 +840,10 @@ class GetIt(metaclass=_GetItMeta):
         __getattr__ gracefully resolves by name matching.
 
     Thread Safety Model:
-        All write operations use RLock to prevent race conditions. Lazy singleton
-        initialization uses double-checked locking to minimize contention while
-        ensuring single instantiation. Read-only operations (accessing cached
-        singletons, calling factories multiple times) do not require locks.
+        Registry reads and writes use RLock-protected snapshots. Lazy singleton
+        initialization uses a per-registration condition and publishes only if its
+        registration is still current. Reset and re-registration cannot be undone
+        by an older factory result.
 
     Example - Complete Registration and Resolution:
 
