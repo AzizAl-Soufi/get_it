@@ -8,7 +8,7 @@ version = "1.0.0"
 description = "Service locator and dependency injection container for Python with thread-safe lifecycles"
 readme = {file = "README.md", content-type = "text/markdown"}
 requires-python = ">=3.8"
-license = "MIT"
+license = {text = "MIT"}
 authors = [
     {name = "Aziz Al-Soufi", email = "azizalsoufi.inbox@gmail.com"},
 ]
