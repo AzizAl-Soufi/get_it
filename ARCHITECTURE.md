@@ -14,13 +14,13 @@ The recommended public API is `GetIt.get(ServiceType)`. The class-call, instance
 
 `_GetItMeta` owns the registry maps, a reentrant lock, and the locator instance. `GetIt` is a thin instance-level proxy. Decorators register classes without wrapping or replacing the original class.
 
-Registry selection and lazy initialization occur while holding the reentrant lock. This prevents another thread from observing a removed lazy factory before its instance is published. Factory invocation is also performed under the lock to preserve deterministic registry/reset semantics; this is a deliberate simplicity trade-off and should be benchmarked before optimization.
+Registry selection and publication occur while holding the reentrant lock, but factory invocation does not. Each in-flight lazy registration has a condition that lets other threads wait without blocking unrelated singleton or factory resolutions. The result is published only if that registration is still current when the factory returns.
 
-A thread-local resolution stack detects recursive resolution and raises `CircularDependencyError` with the cycle path. If a lazy factory raises, its registration is restored so a later call can retry. `GetIt.reset()` clears all maps but does not call disposal methods because no disposal protocol exists.
+A thread-local resolution stack detects recursive resolution and raises `CircularDependencyError` with the cycle path. If a lazy factory raises, its registration remains retryable. If `reset()` or re-registration occurs while a factory runs, the older result is returned to its initiating caller but is not republished over the newer registry state. `GetIt.reset()` clears all maps, wakes lazy waiters, and does not call disposal methods because no disposal protocol exists.
 
 ## Threading and lifecycle boundaries
 
-Registration, reset, singleton resolution, and lazy initialization are protected by the registry lock. Factories are fresh by contract, but the objects they create are responsible for their own internal thread safety. The registry is global to the Python process and has no request, task, transaction, or nested scopes.
+Registration, reset, registry snapshots, singleton publication, and lazy state transitions are protected by the registry lock. Lazy and factory callables execute outside the global lock, so unrelated resolutions can proceed; the objects they create remain responsible for their own internal thread safety. The registry is global to the Python process and has no request, task, transaction, or nested scopes.
 
 The library has no async API, resource finalization, named registrations, dependency graph compiler, or automatic constructor injection. These are intentionally documented as future product decisions rather than current capabilities.
 

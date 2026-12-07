@@ -8,6 +8,10 @@ All notable changes are documented here. The project follows Semantic Versioning
 
 - Fixed a concurrent lazy-singleton publication race.
 - Added retry-safe lazy initialization after factory failures.
+- Run lazy and factory callables outside the global registry lock while preserving
+  single lazy publication for concurrent waiters.
+- Prevent stale lazy results from overwriting a reset or re-registration.
+- Protect dot-notation and available-type diagnostics with registry snapshots.
 - Added `CircularDependencyError` with a detected resolution path.
 - Made registration overrides emit `DependencyOverrideWarning`.
 
