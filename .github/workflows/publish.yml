@@ -1,20 +1,21 @@
 name: publish
 
 on:
-  release:
-    types: [published]
+  pull_request:
+    types: [closed]
 
 jobs:
   build:
     name: build and validate release distributions
+    if: github.event.pull_request.merged == true && github.event.pull_request.base.ref == 'main'
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
-      - name: Check out release tag
+      - name: Check out merge commit
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: ${{ github.event.release.tag_name }}
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
 
       - name: Set up Python
         uses: actions/setup-python@0a5c61591373683505ea898e09a3ea4f39ef2b9c
@@ -22,12 +23,11 @@ jobs:
           python-version: "3.12"
           cache: pip
 
-      - name: Verify release tag matches project version
-        env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
+      - name: Verify release version
         run: |
           project_version=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
-          test "$RELEASE_TAG" = "v$project_version"
+          test -n "$project_version"
+          echo "Release version: $project_version"
 
       - name: Build and validate distributions
         run: |
@@ -43,10 +43,44 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  create-release:
+    name: create GitHub release from main merge
+    if: github.event.pull_request.merged == true && github.event.pull_request.base.ref == 'main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out merge commit
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha }}
+
+      - name: Set up Python
+        uses: actions/setup-python@0a5c61591373683505ea898e09a3ea4f39ef2b9c
+        with:
+          python-version: "3.12"
+
+      - name: Create release once for the project version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+        run: |
+          project_version=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          tag="v$project_version"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists; refusing to republish immutable artifacts."
+            exit 1
+          fi
+          gh release create "$tag" \
+            --target "$MERGE_SHA" \
+            --title "$tag" \
+            --generate-notes
+
   publish:
     name: publish release to PyPI
-    if: github.event.release.prerelease == false
-    needs: build
+    if: github.event.pull_request.merged == true && github.event.pull_request.base.ref == 'main'
+    needs: create-release
     runs-on: ubuntu-latest
     environment:
       name: pypi
