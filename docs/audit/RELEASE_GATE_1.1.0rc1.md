@@ -3,10 +3,14 @@
 Date: 2026-12-07  
 Recommendation: **NO-GO pending remote CI and security audit**
 
+Upstream: https://github.com/AzizAl-Soufi/get_it  
+Personal fork: **not verified/available**  
+Pull request: **not created**
+
 | Check | Actual result | Evidence/notes |
 |---|---|---|
 | RC branch | Local branch created | `release/1.1.0rc1`, commit `2bcd8f3` |
-| Push | Blocked | GitHub returned HTTP 403; `amralhorimy` cannot push to `AzizAl-Soufi/get_it` |
+| Push | Blocked | GitHub returned HTTP 403; `amralhorimy` cannot push to `AzizAl-Soufi/get_it`; the presumed fork was not accessible |
 | GitHub Actions | Not run | No authorized push and `gh` CLI is unavailable; therefore no run links exist |
 | Python 3.14 tests | PASS | 45 passed |
 | Python 3.8–3.13 matrix | UNVERIFIED | Those interpreters are not installed locally; hosted workflow is prepared but did not execute |
