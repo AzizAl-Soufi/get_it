@@ -39,7 +39,7 @@ class _Registration:
     owns_result: bool
 
 
-class _Scope(AbstractContextManager["_Scope"], AbstractAsyncContextManager["_Scope"]):
+class _Scope(AbstractContextManager, AbstractAsyncContextManager):
     def __init__(self, container: "Container", name: str) -> None:
         self.container = container
         self.name = name
