@@ -3,3 +3,5 @@ include LICENSE
 include ARCHITECTURE.md
 include EXAMPLES.md
 recursive-include get_it py.typed
+include SECURITY.md
+include CODE_OF_CONDUCT.md
