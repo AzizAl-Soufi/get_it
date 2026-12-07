@@ -59,6 +59,9 @@ class _LazyInitialization:
     def __init__(self, factory: Callable[..., Any], lock: threading.RLock) -> None:
         self.factory = factory
         self.condition = threading.Condition(lock)
+        self.owner_thread_id = threading.get_ident()
+        self.error: Optional[BaseException] = None
+        self.cancelled = False
 
 
 class GetItException(Exception):
@@ -109,6 +112,8 @@ class _GetItMeta(type):
     _factories: Dict[Type[Any], Callable[..., Any]] = {}
     _lock = threading.RLock()
     _lazy_initializations: Dict[Type[Any], _LazyInitialization] = {}
+    _wait_for: Dict[int, int] = {}
+    _wait_for_types: Dict[int, Type[Any]] = {}
     _locator_instance: Optional[GetIt] = None
     _resolution_state = threading.local()
 
@@ -358,6 +363,38 @@ class _GetItMeta(type):
         """
         return cls._resolve(type_to_fetch)
 
+    def _register_wait(cls, type_to_fetch: Type[Any], owner_thread_id: int) -> None:
+        """Register a wait edge and reject a cross-thread dependency cycle."""
+        waiter_thread_id = threading.get_ident()
+        cls._wait_for[waiter_thread_id] = owner_thread_id
+        cls._wait_for_types[waiter_thread_id] = type_to_fetch
+
+        path = [waiter_thread_id]
+        current = owner_thread_id
+        while True:
+            if current == waiter_thread_id:
+                names = [
+                    cls._wait_for_types.get(thread_id, type_to_fetch).__qualname__
+                    for thread_id in path
+                ]
+                names.append(type_to_fetch.__qualname__)
+                cls._wait_for.pop(waiter_thread_id, None)
+                cls._wait_for_types.pop(waiter_thread_id, None)
+                raise CircularDependencyError(
+                    "Cross-thread circular dependency detected: "
+                    + " -> ".join(names)
+                )
+            if current not in cls._wait_for:
+                return
+            path.append(current)
+            current = cls._wait_for[current]
+
+    def _clear_wait(cls) -> None:
+        """Remove the current thread's wait edge, if any."""
+        waiter_thread_id = threading.get_ident()
+        cls._wait_for.pop(waiter_thread_id, None)
+        cls._wait_for_types.pop(waiter_thread_id, None)
+
     def reset(cls) -> None:
         """
         Clear all registered dependencies and reset the locator to a clean state.
@@ -383,7 +420,10 @@ class _GetItMeta(type):
             in_flight = list(cls._lazy_initializations.values())
             cls._lazy_initializations.clear()
             for initialization in in_flight:
+                initialization.cancelled = True
                 initialization.condition.notify_all()
+            cls._wait_for.clear()
+            cls._wait_for_types.clear()
             _logger.debug("GetIt container reset: all dependencies cleared")
 
     def _resolve(cls, type_to_fetch: Type[T]) -> T:
@@ -414,7 +454,21 @@ class _GetItMeta(type):
                     if factory is not None:
                         lazy_initialization = cls._lazy_initializations.get(type_to_fetch)
                         if lazy_initialization is not None:
-                            lazy_initialization.condition.wait()
+                            cls._register_wait(
+                                type_to_fetch,
+                                lazy_initialization.owner_thread_id,
+                            )
+                            try:
+                                lazy_initialization.condition.wait()
+                            finally:
+                                cls._clear_wait()
+                            if lazy_initialization.error is not None:
+                                raise lazy_initialization.error
+                            if lazy_initialization.cancelled:
+                                raise DependencyNotRegisteredError(
+                                    f"Dependency '{type_to_fetch.__qualname__}' was "
+                                    "cancelled by GetIt.reset()."
+                                )
                             continue
                         lazy_initialization = _LazyInitialization(factory, cls._lock)
                         cls._lazy_initializations[type_to_fetch] = lazy_initialization
@@ -439,10 +493,11 @@ class _GetItMeta(type):
             # singleton and factory resolutions to proceed while initialization runs.
             try:
                 instance = factory()
-            except Exception:
+            except BaseException as exc:
                 with cls._lock:
                     current = cls._lazy_initializations.get(type_to_fetch)
                     if current is lazy_initialization:
+                        lazy_initialization.error = exc
                         cls._lazy_initializations.pop(type_to_fetch, None)
                         lazy_initialization.condition.notify_all()
                 raise

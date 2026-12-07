@@ -4,8 +4,10 @@
 
 ## Checklist
 
-- [x] 37 local tests pass on CPython 3.12.3.
-- [x] Coverage is 87.30% combined line/branch coverage.
+- [x] 41 local tests pass on CPython 3.12.3.
+- [x] Coverage is 88.92% combined line/branch coverage.
+- [x] Cross-thread cycle, failure fan-out, reset cancellation, and registration/reset stress tests pass.
+- [x] Hardening subset passes 20 consecutive repeated runs.
 - [x] Ruff configuration and CI workflow added.
 - [x] Mypy reports no code errors with the configured checker.
 - [x] Source and wheel distributions build.
