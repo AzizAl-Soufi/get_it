@@ -44,7 +44,6 @@ Thread Safety:
 
 from __future__ import annotations
 
-import inspect
 import logging
 import threading
 import warnings
@@ -86,14 +85,6 @@ class DependencyOverrideWarning(UserWarning):
 
 class CircularDependencyError(GetItException):
     """Raised when resolving a dependency recursively reaches the same type."""
-
-    pass
-
-
-class AsyncDependencyError(GetItException):
-    """Raised when an async provider is used through synchronous resolution."""
-
-    pass
 
 
 class _GetItMeta(type):
@@ -496,29 +487,12 @@ class _GetItMeta(type):
             assert factory is not None
             if lazy_initialization is None:
                 # Factory registrations are fresh and are deliberately not cached.
-                result = factory()
-                if inspect.isawaitable(result):
-                    close = getattr(result, "close", None)
-                    if close is not None:
-                        close()
-                    raise AsyncDependencyError(
-                        f"Provider for '{type_to_fetch.__qualname__}' is asynchronous; "
-                        "synchronous GetIt.get() cannot await it."
-                    )
-                return cast(T, result)
+                return cast(T, factory())
 
             # Lazy factories run outside the registry lock.  This allows unrelated
             # singleton and factory resolutions to proceed while initialization runs.
             try:
                 instance = factory()
-                if inspect.isawaitable(instance):
-                    close = getattr(instance, "close", None)
-                    if close is not None:
-                        close()
-                    raise AsyncDependencyError(
-                        f"Provider for '{type_to_fetch.__qualname__}' is asynchronous; "
-                        "synchronous GetIt.get() cannot await it."
-                    )
             except BaseException as exc:
                 with cls._lock:
                     current = cls._lazy_initializations.get(type_to_fetch)
@@ -546,7 +520,6 @@ class _GetItMeta(type):
                     del cls._resolution_state.types
                 except AttributeError:
                     pass
-
 
     def __getattr__(cls, name: str) -> Any:
         """
