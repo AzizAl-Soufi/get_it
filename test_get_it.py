@@ -10,7 +10,6 @@ This test suite demonstrates staff-level testing practices including:
 - Integration testing patterns
 """
 
-import asyncio
 import threading
 import time
 from typing import List
@@ -614,118 +613,6 @@ if __name__ == "__main__":
 
 class TestReliabilityRegressions:
     """Regression coverage for lifecycle and concurrency edge cases."""
-
-    def test_sync_resolution_rejects_async_provider_without_coroutine_leak(self, clean_di):
-        from get_it import AsyncDependencyError
-
-        class Service:
-            pass
-
-        async def create():
-            return Service()
-
-        GetIt.register_factory(Service, create)
-        with pytest.raises(AsyncDependencyError, match="asynchronous"):
-            GetIt.get(Service)
-
-
-class TestApplicationContainer:
-    def test_async_singleton_is_shared_and_scoped_values_are_isolated(self):
-        async def scenario():
-            from get_it import Container
-
-            class Resource:
-                def __init__(self):
-                    self.closed = 0
-
-                async def aclose(self):
-                    self.closed += 1
-
-            calls = 0
-            container = Container()
-
-            async def create_resource():
-                nonlocal calls
-                calls += 1
-                await asyncio.sleep(0)
-                return Resource()
-
-            container.register(Resource, create_resource, lifetime="singleton")
-            first, second = await asyncio.gather(
-                container.async_get(Resource), container.async_get(Resource)
-            )
-            assert first is second
-            assert calls == 1
-            await container.aclose()
-            assert first.closed == 1
-
-        asyncio.run(scenario())
-
-    def test_fastapi_adapter_resolves_and_closes_application_resource(self):
-        async def scenario():
-            pytest.importorskip("fastapi")
-            from fastapi import Depends, FastAPI
-            from httpx import ASGITransport, AsyncClient
-
-            from get_it import Container
-            from get_it.integrations.fastapi import GetItFastAPI, depends
-
-            class Service:
-                closed = False
-
-                async def aclose(self):
-                    self.closed = True
-
-            container = Container()
-            service = Service()
-            container.register_singleton(service, owned=True)
-            app = FastAPI()
-
-            @app.get("/health")
-            async def health(item: Service = Depends(depends(container, Service))):
-                return {"closed": item.closed}
-
-            async with GetItFastAPI(container):
-                async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-                    response = await client.get("/health")
-                    assert response.json() == {"closed": False}
-            assert service.closed
-
-        asyncio.run(scenario())
-
-    def test_scope_is_task_local_and_disposes_in_reverse_order(self):
-        async def scenario():
-            from get_it import Container
-
-            class RequestResource:
-                def __init__(self, marker):
-                    self.marker = marker
-                    self.closed = False
-
-                async def aclose(self):
-                    self.closed = True
-
-            container = Container()
-            counter = 0
-
-            def create():
-                nonlocal counter
-                counter += 1
-                return RequestResource(counter)
-
-            container.register(RequestResource, create, lifetime="scoped")
-
-            async def resolve():
-                async with container.scope("request"):
-                    item = await container.async_get(RequestResource)
-                    assert item is await container.async_get(RequestResource)
-                    return item
-
-            left, right = await asyncio.gather(resolve(), resolve())
-            assert left is not right
-            assert left.closed and right.closed
-
-        asyncio.run(scenario())
 
     def test_lazy_singleton_waiters_do_not_observe_empty_registry(self, clean_di):
         barrier = threading.Barrier(10)

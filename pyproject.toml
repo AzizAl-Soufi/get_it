@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "getit-python"
-version = "1.1.0rc1"
+version = "1.0.2"
 description = "Service locator and dependency injection container for Python with thread-safe lifecycles"
 readme = {file = "README.md", content-type = "text/markdown"}
 requires-python = ">=3.8"
@@ -47,17 +47,14 @@ dev = [
     "pytest-cov>=4.0",
     "ruff>=0.1",
     "twine>=4.0",
-    "httpx>=0.24",
-    "pytest-asyncio>=0.21",
 ]
-fastapi = ["fastapi>=0.100"]
 docs = [
     "sphinx>=5.0",
     "sphinx-rtd-theme>=1.0",
 ]
 
 [tool.setuptools]
-packages = ["get_it", "get_it.integrations"]
+packages = ["get_it"]
 
 [tool.setuptools.package-data]
 get_it = ["py.typed"]
