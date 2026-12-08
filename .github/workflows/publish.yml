@@ -97,7 +97,7 @@ jobs:
           project_version=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
           tag="v$project_version"
           if gh release view "$tag" >/dev/null 2>&1; then
-            echo "::warning::Release $tag already exists; skipping release creation and PyPI publication."
+            echo "Release $tag already exists; skipping release creation and PyPI publication."
             echo "created=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
