@@ -2,7 +2,21 @@
 
 All notable changes are documented here. The project follows Semantic Versioning.
 
-## [1.0.2] - 2026-12-08
+## [Unreleased]
+
+## [1.1.0rc1] - 2026-12-07
+
+### Added
+
+- Application-owned `Container` with singleton, scoped, and transient lifetimes.
+- Async provider resolution and task-local `ContextVar` scopes.
+- Explicit ownership-aware sync/async cleanup and `DisposalError` reporting.
+- Optional FastAPI lifespan and dependency helpers.
+- Migration guidance and a reproducible resolution benchmark.
+
+### Changed
+
+- Synchronous legacy resolution rejects async providers with `AsyncDependencyError`.
 
 ### Fixed
 
