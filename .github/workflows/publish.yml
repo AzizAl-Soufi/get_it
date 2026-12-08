@@ -13,12 +13,12 @@ jobs:
       contents: read
     steps:
       - name: Check out merge commit
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.0.0, Node24
         with:
           ref: ${{ github.event.pull_request.merge_commit_sha }}
 
       - name: Set up Python
-        uses: actions/setup-python@0a5c61591373683505ea898e09a3ea4f39ef2b9c
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.0.0, Node24
         with:
           python-version: "3.12"
           cache: pip
@@ -38,12 +38,12 @@ jobs:
       contents: read
     steps:
       - name: Check out merge commit
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.0.0, Node24
         with:
           ref: ${{ github.event.pull_request.merge_commit_sha }}
 
       - name: Set up Python
-        uses: actions/setup-python@0a5c61591373683505ea898e09a3ea4f39ef2b9c
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.0.0, Node24
         with:
           python-version: "3.12"
           cache: pip
@@ -62,31 +62,34 @@ jobs:
           python -m twine check dist/*
 
       - name: Upload distributions
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0, Node24
         with:
           name: distributions
           path: dist/
           if-no-files-found: error
 
-  create-release:
+  create_release:
     name: create GitHub release from main merge
     if: github.event.pull_request.merged == true && github.event.pull_request.base.ref == 'main'
     needs: build
+    outputs:
+      release_created: ${{ steps.release.outputs.created }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - name: Check out merge commit
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.0.0, Node24
         with:
           ref: ${{ github.event.pull_request.merge_commit_sha }}
 
       - name: Set up Python
-        uses: actions/setup-python@0a5c61591373683505ea898e09a3ea4f39ef2b9c
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.0.0, Node24
         with:
           python-version: "3.12"
 
       - name: Create release once for the project version
+        id: release
         env:
           GH_TOKEN: ${{ github.token }}
           MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
@@ -94,18 +97,20 @@ jobs:
           project_version=$(python -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
           tag="v$project_version"
           if gh release view "$tag" >/dev/null 2>&1; then
-            echo "Release $tag already exists; refusing to republish immutable artifacts."
-            exit 1
+            echo "::warning::Release $tag already exists; skipping release creation and PyPI publication."
+            echo "created=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
           gh release create "$tag" \
             --target "$MERGE_SHA" \
             --title "$tag" \
             --generate-notes
+          echo "created=true" >> "$GITHUB_OUTPUT"
 
   publish:
     name: publish release to PyPI
-    if: github.event.pull_request.merged == true && github.event.pull_request.base.ref == 'main'
-    needs: create-release
+    if: github.event.pull_request.merged == true && github.event.pull_request.base.ref == 'main' && needs.create_release.outputs.release_created == 'true'
+    needs: create_release
     runs-on: ubuntu-latest
     environment:
       name: pypi
@@ -115,7 +120,7 @@ jobs:
       id-token: write
     steps:
       - name: Download distributions
-        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0, Node24
         with:
           name: distributions
           path: dist/
