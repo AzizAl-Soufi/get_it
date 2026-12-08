@@ -9,6 +9,7 @@ permissions:
 
 jobs:
   tests:
+    name: tests (Python ${{ matrix.python-version }})
     strategy:
       fail-fast: false
       matrix:
@@ -27,6 +28,7 @@ jobs:
       - run: python -m pytest -q
 
   quality:
+    name: static checks
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -42,6 +44,7 @@ jobs:
       - run: python -m pip_audit --local
 
   fastapi:
+    name: package validation
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -51,3 +54,6 @@ jobs:
           cache: pip
       - run: python -m pip install -e ".[dev,fastapi]"
       - run: python -m pytest -q
+      - run: python -m build
+      - run: python -m twine check dist/*
+      - run: python -m pip_audit --local
