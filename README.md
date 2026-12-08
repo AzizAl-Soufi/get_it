@@ -2,7 +2,7 @@
 
 `getit-python` is a small, dependency-free Python service locator with explicit type-based resolution and three lifecycle policies: eager singleton, lazy singleton, and fresh factory. It is designed for applications that want a simple registry without adopting a large framework.
 
-The package is currently maintained as a beta-quality library. The implementation is synchronous; it does not provide async factories, request scopes, named registrations, automatic constructor wiring, resource finalization, or framework-specific integrations.
+The package is currently maintained as a beta-quality library. The legacy `GetIt` API is synchronous and global. New applications can use the dependency-free `Container` API for async providers, task-local scopes, and explicit resource cleanup; FastAPI support is optional.
 
 ## Install
 
@@ -77,7 +77,7 @@ The test suite includes unit, error, concurrency, reset, and circular-resolution
 
 ## Design boundaries
 
-This library deliberately keeps a global registry and service-locator API. That is convenient for small applications and integration seams, but explicit constructor injection or a scoped container may be a better fit for larger systems, concurrent request context, or applications needing deterministic cleanup.
+The legacy global registry remains convenient for small applications. For concurrent request contexts or deterministic cleanup, use `Container`; see [docs/MIGRATION.md](docs/MIGRATION.md). The library does not perform automatic constructor injection or named registration.
 
 ## License
 
