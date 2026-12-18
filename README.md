@@ -1,8 +1,11 @@
 # getit-python
 
-`getit-python` is a small Python dependency-injection container. It provides type-based lookup, singleton/lazy/factory lifecycles, and an application-owned `Container` for async providers and scopes. FastAPI helpers are optional.
+`getit-python` provides two dependency-registration APIs:
 
-The package is in beta. The legacy `GetIt` API is synchronous and global. New applications can use the `Container` API for async providers, task-local scopes, and explicit resource cleanup.
+- `GetIt` is the original process-wide registry. It is synchronous and keeps the existing decorator-based API.
+- `Container` is application-owned. It supports async providers, task-local scopes, and explicit cleanup.
+
+The core package has no runtime dependencies. FastAPI helpers are available through the optional `fastapi` extra.
 
 ## Install
 
@@ -10,76 +13,141 @@ The package is in beta. The legacy `GetIt` API is synchronous and global. New ap
 python -m pip install getit-python
 ```
 
-The import name is `get_it`:
+The distribution is named `getit-python`; the import package is `get_it`.
+
+## The `GetIt` API
+
+Decorators register classes by type. A singleton is created at decoration time, a lazy singleton is created on first lookup, and a factory creates a new object for each lookup.
 
 ```python
-from get_it import GetIt, lazy_singleton
+from get_it import GetIt, factory, lazy_singleton, singleton
+
+
+@singleton
+class AppConfig:
+    debug = False
+
 
 @lazy_singleton
 class Settings:
     def __init__(self):
         self.environment = "production"
 
-settings = GetIt.get(Settings)
-assert settings.environment == "production"
-```
-
-## Lifecycles
-
-Use `@singleton` for an instance created immediately, `@lazy_singleton` for an instance created on first resolution, and `@factory` for a new instance on every resolution.
-
-```python
-from get_it import GetIt, factory, singleton
-
-@singleton
-class AppConfig:
-    debug = False
 
 @factory
 class RequestContext:
     def __init__(self):
         self.values = {}
 
+
+settings = GetIt.get(Settings)
 first = GetIt.get(RequestContext)
 second = GetIt.get(RequestContext)
+
+assert settings.environment == "production"
 assert first is not second
 ```
 
-Runtime registration is also supported:
+Runtime registration is also available:
 
 ```python
 class Logger:
     pass
 
+
 GetIt.register_singleton(Logger())
 logger = GetIt.get(Logger)
 ```
 
-`GetIt.reset()` clears all registrations and is intended for test isolation. Re-registering a type replaces its prior registration and emits `DependencyOverrideWarning`. A recursive dependency chain raises `CircularDependencyError` with the detected path. Failed lazy initialization remains registered so a later resolution can retry it.
+Use `GetIt.reset()` in test teardown when a test modifies the global registry. Registering the same type again replaces the previous registration and emits `DependencyOverrideWarning`. A circular dependency raises `CircularDependencyError` with the detected path.
 
-## Application-owned containers
+`GetIt.get(ServiceType)` is the preferred lookup form. The call and dot-notation forms remain available for compatibility, but dot notation depends on the registered class name:
 
-Use `Container` when the application owns the dependency graph. The helper methods make the three lifetimes explicit:
+```python
+service = GetIt.get(ServiceType)
+service = GetIt(ServiceType)
+service = GetIt().ServiceType
+```
+
+## The `Container` API
+
+Create a container at the application composition root when the dependency graph should belong to the application rather than to a process-wide registry.
 
 ```python
 from get_it import Container
 
+
+class RequestContext:
+    pass
+
+
+class Handler:
+    pass
+
+
 container = Container()
-container.register_singleton(AppConfig(), owned=False)
 container.register_scoped(RequestContext, RequestContext)
 container.register_transient(Handler, Handler, owned=False)
 
 with container.scope("request"):
     context = container.get(RequestContext)
+    assert context is container.get(RequestContext)
+
+first = container.get(Handler)
+second = container.get(Handler)
+assert first is not second
 ```
 
-`register_scoped` returns one value per active scope. `register_transient` calls its provider for every resolution. Both methods accept synchronous or asynchronous providers when used with `async_get`.
+The registration helpers map to these lifetimes:
 
-## Resolution APIs
+| Method | Lifetime | Provider calls |
+| --- | --- | --- |
+| `register_singleton(instance)` | Singleton | The instance already exists |
+| `register(..., lifetime="singleton")` | Singleton | Once, on first lookup |
+| `register_scoped(...)` | Scoped | Once per active scope |
+| `register_transient(...)` | Transient | Every lookup |
 
-The recommended API is `GetIt.get(ServiceType)`. `GetIt(ServiceType)`, `GetIt()(ServiceType)`, and dot notation such as `GetIt().Service` remain available for compatibility. Dot notation matches a registered class name and is less explicit; prefer type-based resolution in application code.
+Providers may be synchronous or asynchronous. Use `async_get` for an async provider:
 
-## Testing and development
+```python
+import asyncio
+
+from get_it import Container
+
+
+class Client:
+    pass
+
+
+async def create_client():
+    return Client()
+
+
+async def main():
+    container = Container()
+    container.register(Client, create_client)
+    client = await container.async_get(Client)
+    assert isinstance(client, Client)
+
+
+asyncio.run(main())
+```
+
+Set `owned=True` when the container should close a value during `close()` or `aclose()`. Scope values are disposed when the scope exits. Cleanup runs in reverse creation order; if more than one disposer fails, `DisposalError` contains the errors.
+
+The optional FastAPI integration provides lifespan and dependency helpers:
+
+```bash
+python -m pip install "getit-python[fastapi]"
+```
+
+See [docs/MIGRATION.md](docs/MIGRATION.md) for guidance when moving from `GetIt` to `Container`.
+
+## What the library does not do
+
+The library does not inspect constructors, inject dependencies automatically, resolve string names, or provide named registrations. `GetIt` has no request or task scopes. Use `Container` when those boundaries and explicit cleanup matter to the application.
+
+## Development
 
 ```bash
 python -m pip install -e ".[dev]"
@@ -91,11 +159,7 @@ python -m twine check dist/*
 pip-audit --local
 ```
 
-The test suite includes unit, error, concurrency, reset, and circular-resolution coverage. CI runs the tests on Python 3.8 through 3.13, plus linting, typing, packaging, and dependency auditing. Python 3.14 is not claimed until it is included in the tested matrix.
-
-## Design boundaries
-
-The legacy global registry remains convenient for small applications. For concurrent request contexts or deterministic cleanup, use `Container`; see [docs/MIGRATION.md](docs/MIGRATION.md). The library does not perform automatic constructor injection or named registration.
+CI tests Python 3.8 through 3.13 and also runs linting, type checking, packaging validation, and dependency auditing.
 
 ## License
 
