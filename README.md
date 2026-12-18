@@ -141,7 +141,7 @@ The optional FastAPI integration provides lifespan and dependency helpers:
 python -m pip install "getit-python[fastapi]"
 ```
 
-See [docs/MIGRATION.md](docs/MIGRATION.md) for guidance when moving from `GetIt` to `Container`.
+See [docs/FASTAPI.md](docs/FASTAPI.md) for FastAPI examples and [docs/MIGRATION.md](docs/MIGRATION.md) for guidance when moving from `GetIt` to `Container`.
 
 ## What the library does not do
 
