@@ -26,7 +26,8 @@ Use `Container` instead of extending the global registry when an application nee
 - Named registrations use exact string keys. The container does not provide aliases, wildcard lookup, or automatic name-to-type conversion.
 - The container does not infer a dependency graph for arbitrary provider callables. A recursive provider chain hidden inside such a callable fails while it is being resolved.
 - Providers are called by the container, but the objects they return must provide their own thread safety.
-- Only values registered or created with `owned=True` are closed by the container. Externally managed values remain the caller's responsibility.
+- Only singleton and scoped values registered or created with `owned=True` are closed by the container. Transient values cannot be owned automatically because the container cannot know when their caller is finished; register them with `owned=False` and close them explicitly, or use a scoped lifetime. Externally managed values remain the caller's responsibility.
+- `close()`/`aclose()` transition the container to a closing state, reject new resolutions, close active scopes, and handle singleton providers already in flight. A provider that finishes after shutdown starts is disposed instead of being published.
 - There is no transaction or rollback mechanism for a group of registrations.
 
 ## FastAPI integration limitations

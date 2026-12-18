@@ -853,7 +853,7 @@ class TestApplicationContainer:
 
         container = Container()
         container.register_singleton(Repository(), owned=False)
-        container.register_auto(Service, owned=True)
+        container.register_auto(Service, owned=False)
         container.register_named("config", lambda: {"debug": True}, owned=False)
 
         graph = container.describe_graph()
@@ -1179,6 +1179,77 @@ class TestApplicationContainer:
             left, right = await asyncio.gather(resolve(), resolve())
             assert left is not right
             assert left.closed and right.closed
+
+        asyncio.run(scenario())
+
+    def test_owned_transient_is_rejected_instead_of_leaking(self):
+        from get_it import Container, InvalidDependencyTypeError
+
+        class Resource:
+            pass
+
+        container = Container()
+        with pytest.raises(InvalidDependencyTypeError, match="Transient dependencies"):
+            container.register_transient(Resource, Resource, owned=True)
+
+    def test_container_close_disposes_open_scope(self):
+        async def scenario():
+            from get_it import Container
+
+            class Resource:
+                def __init__(self):
+                    self.closed = False
+
+                async def aclose(self):
+                    self.closed = True
+
+            container = Container()
+            container.register_scoped(Resource, Resource, owned=True)
+            scope = container.scope("request")
+            await scope.__aenter__()
+            resource = await container.async_get(Resource)
+
+            await container.aclose()
+            assert resource.closed
+            await scope.__aexit__(None, None, None)
+            assert resource.closed
+
+        asyncio.run(scenario())
+
+    def test_aclose_waits_for_inflight_provider_and_disposes_late_value(self):
+        async def scenario():
+            from get_it import Container, ContainerClosedError
+
+            class Resource:
+                def __init__(self):
+                    self.closed = False
+
+                async def aclose(self):
+                    self.closed = True
+
+            started = asyncio.Event()
+            release = asyncio.Event()
+            created = []
+            container = Container()
+
+            async def create():
+                started.set()
+                await release.wait()
+                resource = Resource()
+                created.append(resource)
+                return resource
+
+            container.register(Resource, create, owned=True)
+            resolving = asyncio.create_task(container.async_get(Resource))
+            await started.wait()
+            closing = asyncio.create_task(container.aclose())
+            await asyncio.sleep(0)
+            release.set()
+
+            await closing
+            with pytest.raises(ContainerClosedError):
+                await resolving
+            assert created[0].closed
 
         asyncio.run(scenario())
 

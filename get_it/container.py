@@ -123,9 +123,9 @@ class _Scope(AbstractContextManager, AbstractAsyncContextManager):
         return self
 
     def _enter(self) -> None:
-        if self.container._closed:
-            raise ContainerClosedError("Container is closed")
+        self.container._ensure_open()
         self.token = self.container._current_scope.set(self)
+        self.container._active_scopes.append(self)
 
     def __exit__(self, exc_type: Any, exc: Any, tb: Any) -> None:
         self._exit()
@@ -138,7 +138,15 @@ class _Scope(AbstractContextManager, AbstractAsyncContextManager):
             return
         self.closed = True
         if self.token is not None:
-            self.container._current_scope.reset(self.token)
+            try:
+                self.container._current_scope.reset(self.token)
+            except ValueError:
+                # A container may be closed by another task/context. The
+                # ContextVar token cannot be reset there, but resources still
+                # must be disposed exactly once.
+                pass
+        if self in self.container._active_scopes:
+            self.container._active_scopes.remove(self)
         self.container._dispose_values(self.created)
 
     async def _async_exit(self) -> None:
@@ -146,7 +154,12 @@ class _Scope(AbstractContextManager, AbstractAsyncContextManager):
             return
         self.closed = True
         if self.token is not None:
-            self.container._current_scope.reset(self.token)
+            try:
+                self.container._current_scope.reset(self.token)
+            except ValueError:
+                pass
+        if self in self.container._active_scopes:
+            self.container._active_scopes.remove(self)
         await self.container._adispose_values(self.created)
 
 
@@ -166,6 +179,9 @@ class Container:
         self._current_scope: ContextVar[Optional[_Scope]] = ContextVar(
             "getit_current_scope", default=None
         )
+        self._active_scopes: List[_Scope] = []
+        self._closing = False
+        self._close_task: Optional["asyncio.Task[Any]"] = None
         self._closed = False
 
     def register_singleton(self, instance: T, *, owned: bool = False) -> None:
@@ -207,22 +223,27 @@ class Container:
         self._ensure_open()
         if lifetime not in {"singleton", "scoped", "transient"}:
             raise InvalidDependencyTypeError("lifetime must be singleton, scoped, or transient")
+        if lifetime == "transient" and owned:
+            raise InvalidDependencyTypeError(
+                "Transient dependencies cannot be owned automatically; "
+                "use a scoped or singleton lifetime, or close the value explicitly."
+            )
         self._registrations[key] = _Registration(provider, lifetime, owned, dependencies)
         self._singletons.pop(key, None)
         self._owned_singletons.discard(key)
 
-    def register_factory(self, dependency: Type[T], provider: Provider[T], *, owned: bool = True) -> None:
+    def register_factory(self, dependency: Type[T], provider: Provider[T], *, owned: bool = False) -> None:
         self.register(dependency, provider, lifetime="transient", owned=owned)
 
     def register_scoped(self, dependency: Type[T], provider: Provider[T], *, owned: bool = True) -> None:
         """Register one value per active scope."""
         self.register(dependency, provider, lifetime="scoped", owned=owned)
 
-    def register_transient(self, dependency: Type[T], provider: Provider[T], *, owned: bool = True) -> None:
+    def register_transient(self, dependency: Type[T], provider: Provider[T], *, owned: bool = False) -> None:
         """Register a provider that runs for every resolution."""
         self.register_factory(dependency, provider, owned=owned)
 
-    def register_auto(self, dependency: Type[T], *, lifetime: str = "transient", owned: bool = True) -> None:
+    def register_auto(self, dependency: Type[T], *, lifetime: str = "transient", owned: bool = False) -> None:
         """Register a class whose annotated constructor arguments are resolved automatically."""
         if not isinstance(dependency, type):
             raise InvalidDependencyTypeError("dependency must be a type")
@@ -431,6 +452,12 @@ class Container:
         value = registration.provider()
         if inspect.isawaitable(value):
             value = await value
+        if self._closing or self._closed:
+            # A provider may finish after shutdown has started. Do not publish
+            # a value into a closed container, and do not leak the resource it
+            # just created.
+            await self._adispose_values([value])
+            raise ContainerClosedError("Container is closing")
         return self._publish(dependency, registration, value)
 
     def _publish(self, dependency: Key, registration: _Registration, value: Any) -> Any:
@@ -474,8 +501,35 @@ class Container:
         return key if isinstance(key, str) else key.__qualname__
 
     def _ensure_open(self) -> None:
-        if self._closed:
-            raise ContainerClosedError("Container is closed")
+        if self._closed or self._closing:
+            state = "closed" if self._closed else "closing"
+            raise ContainerClosedError(f"Container is {state}")
+
+    def _close_active_scopes_sync(self, errors: List[BaseException]) -> None:
+        for scope in reversed(list(self._active_scopes)):
+            if scope.closed:
+                if scope in self._active_scopes:
+                    self._active_scopes.remove(scope)
+                continue
+            scope.closed = True
+            self._active_scopes.remove(scope)
+            try:
+                self._dispose_values(scope.created)
+            except DisposalError as exc:
+                errors.extend(exc.errors)
+
+    async def _close_active_scopes_async(self, errors: List[BaseException]) -> None:
+        for scope in reversed(list(self._active_scopes)):
+            if scope.closed:
+                if scope in self._active_scopes:
+                    self._active_scopes.remove(scope)
+                continue
+            scope.closed = True
+            self._active_scopes.remove(scope)
+            try:
+                await self._adispose_values(scope.created)
+            except DisposalError as exc:
+                errors.extend(exc.errors)
 
     def _dispose_values(self, values: list[Any]) -> None:
         errors = []
@@ -506,23 +560,64 @@ class Container:
     async def aclose(self) -> None:
         if self._closed:
             return
-        self._closed = True
-        errors = []
-        for key in reversed(list(self._owned_singletons)):
-            value = self._singletons[key]
-            disposer = getattr(value, "aclose", None) or getattr(value, "close", None)
-            if disposer is not None:
-                try:
-                    result = disposer()
-                    if inspect.isawaitable(result):
-                        await result
-                except BaseException as exc:
-                    errors.append(exc)
+        if self._closing:
+            current = asyncio.current_task()
+            if self._close_task is not None and self._close_task is not current:
+                await asyncio.shield(self._close_task)
+            return
+
+        self._closing = True
+        self._close_task = asyncio.current_task()
+        errors: List[BaseException] = []
+        try:
+            # Let in-flight singleton providers finish so a resource cannot be
+            # created after shutdown and escape disposal. _create_async will
+            # dispose values that finish while the container is closing.
+            tasks = list(self._singleton_tasks.values())
+            if tasks:
+                results = await asyncio.shield(
+                    asyncio.gather(*tasks, return_exceptions=True)
+                )
+                errors.extend(
+                    result
+                    for result in results
+                    if isinstance(result, BaseException)
+                    and not isinstance(result, asyncio.CancelledError)
+                    and not isinstance(result, ContainerClosedError)
+                )
+
+            await self._close_active_scopes_async(errors)
+            await self._adispose_values(
+                [self._singletons[key] for key in reversed(list(self._owned_singletons))]
+            )
+        except DisposalError as exc:
+            errors.extend(exc.errors)
+        finally:
+            self._closed = True
+            self._closing = False
+            self._close_task = None
         if errors:
             raise DisposalError("Container disposal failed", errors)
 
     def close(self) -> None:
         if self._closed:
             return
-        self._closed = True
-        self._dispose_values([self._singletons[key] for key in self._owned_singletons])
+        self._closing = True
+        errors: List[BaseException] = []
+        try:
+            # A synchronous close cannot await async providers. Cancel them;
+            # _create_async still disposes any value that races to completion.
+            for task in list(self._singleton_tasks.values()):
+                task.cancel()
+            self._close_active_scopes_sync(errors)
+            try:
+                self._dispose_values(
+                    [self._singletons[key] for key in reversed(list(self._owned_singletons))]
+                )
+            except DisposalError as exc:
+                errors.extend(exc.errors)
+        finally:
+            self._closed = True
+            self._closing = False
+        if errors:
+            raise DisposalError("Container disposal failed", errors)

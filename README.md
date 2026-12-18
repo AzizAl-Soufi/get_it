@@ -159,7 +159,7 @@ async def main():
 asyncio.run(main())
 ```
 
-Set `owned=True` when the container should close a value during `close()` or `aclose()`. Scope values are disposed when the scope exits. Cleanup runs in reverse creation order; if more than one disposer fails, `DisposalError` contains the errors.
+Set `owned=True` when the container should close a singleton or scoped value during `close()` or `aclose()`. Transient values cannot be owned automatically because their usage lifetime is not known; use `owned=False` (the default) and close them explicitly, or register the resource as scoped. Scope values are disposed when the scope exits, and any still-open scopes are also disposed when the container closes. Cleanup runs in reverse creation order; if more than one disposer fails, `DisposalError` contains the errors. Shutdown rejects new resolutions and waits for in-flight async singleton providers before completing.
 
 The optional FastAPI integration provides lifespan and dependency helpers:
 
