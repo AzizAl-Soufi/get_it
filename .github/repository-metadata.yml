@@ -21,6 +21,6 @@ repository:
     - open-source
 
 release:
-  current_stable: 1.0.2
-  current_pre_release: 1.1.0rc1
-  current_pre_release_is_marked_as_prerelease: true
+  current_stable: 1.1.0
+  current_pre_release: null
+  current_pre_release_is_marked_as_prerelease: false

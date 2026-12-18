@@ -127,6 +127,14 @@ class Container:
     def register_factory(self, dependency: Type[T], provider: Provider[T], *, owned: bool = True) -> None:
         self.register(dependency, provider, lifetime="transient", owned=owned)
 
+    def register_scoped(self, dependency: Type[T], provider: Provider[T], *, owned: bool = True) -> None:
+        """Register one value per active scope."""
+        self.register(dependency, provider, lifetime="scoped", owned=owned)
+
+    def register_transient(self, dependency: Type[T], provider: Provider[T], *, owned: bool = True) -> None:
+        """Register a provider that runs for every resolution."""
+        self.register_factory(dependency, provider, owned=owned)
+
     def scope(self, name: str = "scope") -> _Scope:
         self._ensure_open()
         return _Scope(self, name)

@@ -624,6 +624,26 @@ class TestReliabilityRegressions:
 
 
 class TestApplicationContainer:
+    def test_scoped_and_transient_registration_helpers(self):
+        from get_it import Container
+
+        class Resource:
+            pass
+
+        container = Container()
+        container.register_scoped(Resource, Resource, owned=False)
+
+        with container.scope("first"):
+            first = container.get(Resource)
+            assert first is container.get(Resource)
+
+        with container.scope("second"):
+            second = container.get(Resource)
+            assert second is not first
+
+        container.register_transient(Resource, Resource, owned=False)
+        assert container.get(Resource) is not container.get(Resource)
+
     def test_async_singleton_is_shared_and_scoped_values_are_isolated(self):
         async def scenario():
             from get_it import Container

@@ -57,6 +57,24 @@ logger = GetIt.get(Logger)
 
 `GetIt.reset()` clears all registrations and is intended for test isolation. Re-registering a type replaces its prior registration and emits `DependencyOverrideWarning`. A recursive dependency chain raises `CircularDependencyError` with the detected path. Failed lazy initialization remains registered so a later resolution can retry it.
 
+## Application-owned containers
+
+Use `Container` when the application owns the dependency graph. The helper methods make the three lifetimes explicit:
+
+```python
+from get_it import Container
+
+container = Container()
+container.register_singleton(AppConfig(), owned=False)
+container.register_scoped(RequestContext, RequestContext)
+container.register_transient(Handler, Handler, owned=False)
+
+with container.scope("request"):
+    context = container.get(RequestContext)
+```
+
+`register_scoped` returns one value per active scope. `register_transient` calls its provider for every resolution. Both methods accept synchronous or asynchronous providers when used with `async_get`.
+
 ## Resolution APIs
 
 The recommended API is `GetIt.get(ServiceType)`. `GetIt(ServiceType)`, `GetIt()(ServiceType)`, and dot notation such as `GetIt().Service` remain available for compatibility. Dot notation matches a registered class name and is less explicit; prefer type-based resolution in application code.

@@ -2,6 +2,14 @@
 
 All notable changes are documented here. The project follows Semantic Versioning.
 
+## [1.1.0] - 2026-12-18
+
+### Added
+
+- Added `Container.register_scoped()` for one value per active scope.
+- Added `Container.register_transient()` as an explicit name for per-resolution providers.
+- Promoted the async and scoped `Container` API from the release candidate to the stable release.
+
 ## [Unreleased]
 
 ## [1.1.0rc1] - 2026-12-07

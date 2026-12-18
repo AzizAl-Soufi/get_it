@@ -1,21 +1,4 @@
-"""
-GetIt: Production-grade service locator and dependency injection container.
-
-A thread-safe, feature-rich DI container for Python supporting singleton,
-lazy singleton, and factory patterns with full type hint support.
-
-Example:
-    from get_it import GetIt, LazySingleton
-
-    @LazySingleton
-    class DatabaseService:
-        def connect(self):
-            print("Connecting to database...")
-
-    # Lazy resolution - instantiated on first access
-    db = GetIt.get(DatabaseService)
-    db.connect()
-"""
+"""Public exports for the GetIt service locator and application container."""
 
 from get_it.container import Container, ContainerClosedError, DisposalError
 from get_it.get_it import (
@@ -35,7 +18,7 @@ from get_it.get_it import (
     singleton,
 )
 
-__version__ = "1.1.0rc1"
+__version__ = "1.1.0"
 __author__ = "GetIt Contributors"
 __license__ = "MIT"
 
