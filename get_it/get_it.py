@@ -1,45 +1,8 @@
-"""
-Service Locator and Dependency Injection Container.
+"""Synchronous, process-global service locator implementation.
 
-This module provides a robust, thread-safe dependency injection framework
-suitable for production WSGI/ASGI applications. It supports multiple lifecycle
-management strategies: eager singletons, lazy singletons, and factory patterns.
-
-The implementation uses a metaclass architecture to eliminate circular imports
-and provide clean dot-notation access for resolved dependencies. All operations
-are protected by lock mechanisms to guarantee thread safety under concurrent load.
-
-Key Features:
-- Thread-safe singleton caching with per-registration initialization state
-- Lazy initialization outside the global registry lock
-- Flexible declarative and imperative registration patterns
-- Full type hint support for IDE autocomplete and static analysis
-- Zero circular import overhead through runtime resolution
-
-Example:
-    Basic registration and resolution:
-
-        from get_it import GetIt, LazySingleton
-
-        @LazySingleton
-        class DatabaseService:
-            def __init__(self):
-                self.connected = False
-
-            def connect(self):
-                self.connected = True
-
-        # Resolution via dot-notation
-        service: DatabaseService = GetIt().DatabaseService
-        service.connect()
-
-        # Resolution via type lookup
-        service = GetIt().get(DatabaseService)
-
-Thread Safety:
-    Registry mutations and publication are protected by an RLock. Lazy factories
-    run outside that global lock; concurrent resolutions wait on a per-registration
-    condition and receive the one published instance.
+The module supports eager singletons, lazy singletons, and factories. Lazy
+and factory callables run outside the registry lock, while registry changes
+and lazy publication remain synchronized.
 """
 
 from __future__ import annotations

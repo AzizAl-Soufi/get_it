@@ -4,9 +4,9 @@
 repository:
   name: get_it
   description: >-
-    Lightweight Python dependency-injection container with type-based
-    resolution, lifecycles, async providers, scopes, and optional FastAPI
-    integration.
+    Small Python dependency-injection container with type-based lookup,
+    singleton/lazy/factory lifecycles, async providers, scopes, and optional
+    FastAPI helpers.
   homepage: https://pypi.org/project/getit-python/
   topics:
     - python

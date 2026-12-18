@@ -1,13 +1,7 @@
-"""
-PRODUCTION-GRADE TEST SUITE FOR GetIt DI CONTAINER
+"""Tests for the GetIt registry.
 
-This test suite demonstrates staff-level testing practices including:
-- Test isolation with fixtures
-- Comprehensive coverage of core functionality
-- Thread-safety verification
-- Error condition testing
-- Performance benchmarking
-- Integration testing patterns
+The suite covers registration, resolution, lifecycle behavior, errors,
+concurrency, and integration patterns.
 """
 
 import asyncio

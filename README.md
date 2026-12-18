@@ -1,8 +1,8 @@
 # getit-python
 
-`getit-python` is a small, dependency-free Python service locator with explicit type-based resolution and three lifecycle policies: eager singleton, lazy singleton, and fresh factory. It is designed for applications that want a simple registry without adopting a large framework.
+`getit-python` is a small Python dependency-injection container. It provides type-based lookup, singleton/lazy/factory lifecycles, and an application-owned `Container` for async providers and scopes. FastAPI helpers are optional.
 
-The package is currently maintained as a beta-quality library. The legacy `GetIt` API is synchronous and global. New applications can use the dependency-free `Container` API for async providers, task-local scopes, and explicit resource cleanup; FastAPI support is optional.
+The package is in beta. The legacy `GetIt` API is synchronous and global. New applications can use the `Container` API for async providers, task-local scopes, and explicit resource cleanup.
 
 ## Install
 
