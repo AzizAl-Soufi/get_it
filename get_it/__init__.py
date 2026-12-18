@@ -18,7 +18,7 @@ from get_it.get_it import (
     singleton,
 )
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 __author__ = "GetIt Contributors"
 __license__ = "MIT"
 

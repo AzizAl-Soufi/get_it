@@ -12,12 +12,26 @@ import inspect
 from contextlib import AbstractAsyncContextManager, AbstractContextManager
 from contextvars import ContextVar, Token
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Dict, List, Optional, Set, Type, TypeVar, Union, cast
+from typing import (
+    Any,
+    Awaitable,
+    Callable,
+    Dict,
+    List,
+    Optional,
+    Set,
+    Type,
+    TypeVar,
+    Union,
+    cast,
+    get_type_hints,
+)
 
 from .get_it import DependencyNotRegisteredError, GetItException, InvalidDependencyTypeError
 
 T = TypeVar("T")
 Provider = Callable[[], Union[T, Awaitable[T]]]
+Key = Union[Type[Any], str]
 
 
 class ContainerClosedError(GetItException):
@@ -43,7 +57,7 @@ class _Scope(AbstractContextManager, AbstractAsyncContextManager):
     def __init__(self, container: "Container", name: str) -> None:
         self.container = container
         self.name = name
-        self.values: Dict[Type[Any], Any] = {}
+        self.values: Dict[Key, Any] = {}
         self.created: List[Any] = []
         self.token: Optional[Token[Optional["_Scope"]]] = None
         self.closed = False
@@ -93,10 +107,10 @@ class Container:
     """
 
     def __init__(self) -> None:
-        self._registrations: Dict[Type[Any], _Registration] = {}
-        self._singletons: Dict[Type[Any], Any] = {}
-        self._owned_singletons: Set[Type[Any]] = set()
-        self._singleton_tasks: Dict[Type[Any], "asyncio.Task[Any]"] = {}
+        self._registrations: Dict[Key, _Registration] = {}
+        self._singletons: Dict[Key, Any] = {}
+        self._owned_singletons: Set[Key] = set()
+        self._singleton_tasks: Dict[Key, "asyncio.Task[Any]"] = {}
         self._current_scope: ContextVar[Optional[_Scope]] = ContextVar(
             "getit_current_scope", default=None
         )
@@ -115,14 +129,29 @@ class Container:
             self._owned_singletons.discard(key)
 
     def register(self, dependency: Type[T], provider: Provider[T], *, lifetime: str = "singleton", owned: bool = True) -> None:
-        self._ensure_open()
         if not isinstance(dependency, type) or not callable(provider):
             raise InvalidDependencyTypeError("dependency must be a type and provider callable")
+        self._register_key(dependency, provider, lifetime=lifetime, owned=owned)
+
+    def register_named(
+        self, name: str, provider: Provider[T], *, lifetime: str = "singleton", owned: bool = True
+    ) -> None:
+        """Register an application-owned dependency under a string name."""
+        if not isinstance(name, str) or not name:
+            raise InvalidDependencyTypeError("name must be a non-empty string")
+        if not callable(provider):
+            raise InvalidDependencyTypeError("provider must be callable")
+        self._register_key(name, provider, lifetime=lifetime, owned=owned)
+
+    def _register_key(
+        self, key: Key, provider: Provider[Any], *, lifetime: str, owned: bool
+    ) -> None:
+        self._ensure_open()
         if lifetime not in {"singleton", "scoped", "transient"}:
             raise InvalidDependencyTypeError("lifetime must be singleton, scoped, or transient")
-        self._registrations[dependency] = _Registration(provider, lifetime, owned)
-        self._singletons.pop(dependency, None)
-        self._owned_singletons.discard(dependency)
+        self._registrations[key] = _Registration(provider, lifetime, owned)
+        self._singletons.pop(key, None)
+        self._owned_singletons.discard(key)
 
     def register_factory(self, dependency: Type[T], provider: Provider[T], *, owned: bool = True) -> None:
         self.register(dependency, provider, lifetime="transient", owned=owned)
@@ -135,53 +164,106 @@ class Container:
         """Register a provider that runs for every resolution."""
         self.register_factory(dependency, provider, owned=owned)
 
+    def register_auto(self, dependency: Type[T], *, lifetime: str = "transient", owned: bool = True) -> None:
+        """Register a class whose annotated constructor arguments are resolved automatically."""
+        if not isinstance(dependency, type):
+            raise InvalidDependencyTypeError("dependency must be a type")
+
+        def provider() -> T:
+            try:
+                signature = inspect.signature(dependency.__init__)
+                hints = get_type_hints(dependency.__init__)
+            except (TypeError, NameError) as exc:
+                raise InvalidDependencyTypeError(
+                    f"Cannot inspect constructor for '{dependency.__qualname__}'"
+                ) from exc
+
+            arguments: Dict[str, Any] = {}
+            for parameter in signature.parameters.values():
+                if parameter.name == "self" or parameter.kind in {
+                    inspect.Parameter.VAR_POSITIONAL,
+                    inspect.Parameter.VAR_KEYWORD,
+                }:
+                    continue
+                annotation = hints.get(parameter.name, parameter.annotation)
+                if annotation is inspect.Parameter.empty:
+                    if parameter.default is not inspect.Parameter.empty:
+                        continue
+                    raise InvalidDependencyTypeError(
+                        f"Constructor parameter '{parameter.name}' on "
+                        f"'{dependency.__qualname__}' needs a type annotation"
+                    )
+                try:
+                    arguments[parameter.name] = self.get(annotation)
+                except DependencyNotRegisteredError:
+                    if parameter.default is not inspect.Parameter.empty:
+                        continue
+                    raise
+            return dependency(**arguments)
+
+        self.register(dependency, provider, lifetime=lifetime, owned=owned)
+
     def scope(self, name: str = "scope") -> _Scope:
         self._ensure_open()
         return _Scope(self, name)
 
     def get(self, dependency: Type[T]) -> T:
+        return cast(T, self._get(dependency))
+
+    def get_named(self, name: str) -> Any:
+        """Resolve a dependency registered with ``register_named``."""
+        return self._get(name)
+
+    def _get(self, key: Key) -> Any:
         self._ensure_open()
-        registration = self._registration(dependency)
+        registration = self._registration(key)
         scope = self._current_scope.get()
-        if registration.lifetime == "scoped" and scope is not None and dependency in scope.values:
-            return cast(T, scope.values[dependency])
-        if registration.lifetime == "singleton" and dependency in self._singletons:
-            return cast(T, self._singletons[dependency])
+        if registration.lifetime == "scoped" and scope is not None and key in scope.values:
+            return scope.values[key]
+        if registration.lifetime == "singleton" and key in self._singletons:
+            return self._singletons[key]
         value = registration.provider()
         if inspect.isawaitable(value):
             close = getattr(value, "close", None)
             if close is not None:
                 close()
             raise GetItException("Async provider requires Container.async_get()")
-        return cast(T, self._publish(dependency, registration, value))
+        return self._publish(key, registration, value)
 
     async def async_get(self, dependency: Type[T]) -> T:
+        return cast(T, await self._async_get(dependency))
+
+    async def async_get_named(self, name: str) -> Any:
+        """Resolve a named dependency and await its provider when needed."""
+        return await self._async_get(name)
+
+    async def _async_get(self, key: Key) -> Any:
         self._ensure_open()
-        registration = self._registration(dependency)
+        registration = self._registration(key)
         scope = self._current_scope.get()
-        if registration.lifetime == "scoped" and scope is not None and dependency in scope.values:
-            return cast(T, scope.values[dependency])
+        if registration.lifetime == "scoped" and scope is not None and key in scope.values:
+            return scope.values[key]
         if registration.lifetime == "singleton":
-            if dependency in self._singletons:
-                return cast(T, self._singletons[dependency])
-            task = self._singleton_tasks.get(dependency)
+            if key in self._singletons:
+                return self._singletons[key]
+            task = self._singleton_tasks.get(key)
             if task is None:
-                task = asyncio.create_task(self._create_async(dependency, registration))
-                self._singleton_tasks[dependency] = task
-                task.add_done_callback(lambda _: self._singleton_tasks.pop(dependency, None))
-            return cast(T, await asyncio.shield(task))
+                task = asyncio.create_task(self._create_async(key, registration))
+                self._singleton_tasks[key] = task
+                task.add_done_callback(lambda _: self._singleton_tasks.pop(key, None))
+            return await asyncio.shield(task)
         value = registration.provider()
         if inspect.isawaitable(value):
             value = await value
-        return cast(T, self._publish(dependency, registration, value))
+        return self._publish(key, registration, value)
 
-    async def _create_async(self, dependency: Type[Any], registration: _Registration) -> Any:
+    async def _create_async(self, dependency: Key, registration: _Registration) -> Any:
         value = registration.provider()
         if inspect.isawaitable(value):
             value = await value
         return self._publish(dependency, registration, value)
 
-    def _publish(self, dependency: Type[Any], registration: _Registration, value: Any) -> Any:
+    def _publish(self, dependency: Key, registration: _Registration, value: Any) -> Any:
         if registration.lifetime == "singleton":
             self._singletons[dependency] = value
             if registration.owns_result:
@@ -195,13 +277,14 @@ class Container:
                 scope.created.append(value)
         return value
 
-    def _registration(self, dependency: Type[T]) -> _Registration:
-        if not isinstance(dependency, type):
-            raise InvalidDependencyTypeError("dependency must be a type")
+    def _registration(self, key: Key) -> _Registration:
+        if not isinstance(key, (type, str)) or (isinstance(key, str) and not key):
+            raise InvalidDependencyTypeError("dependency must be a type or non-empty name")
         try:
-            return self._registrations[dependency]
+            return self._registrations[key]
         except KeyError:
-            raise DependencyNotRegisteredError(f"Dependency '{dependency.__qualname__}' is not registered")
+            label = key if isinstance(key, str) else key.__qualname__
+            raise DependencyNotRegisteredError(f"Dependency '{label}' is not registered")
 
     def _ensure_open(self) -> None:
         if self._closed:

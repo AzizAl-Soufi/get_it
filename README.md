@@ -107,6 +107,32 @@ The registration helpers map to these lifetimes:
 | `register_scoped(...)` | Scoped | Once per active scope |
 | `register_transient(...)` | Transient | Every lookup |
 
+Container also supports named registrations when a type is not the right key:
+
+```python
+container.register_named("primary_database", create_database)
+database = container.get_named("primary_database")
+```
+
+For simple synchronous classes, `register_auto` resolves annotated constructor parameters from the same container:
+
+```python
+class Repository:
+    pass
+
+
+class Service:
+    def __init__(self, repository: Repository):
+        self.repository = repository
+
+
+container.register_singleton(Repository(), owned=False)
+container.register_auto(Service, owned=False)
+service = container.get(Service)
+```
+
+Autowiring is limited to annotated synchronous constructors. Use an explicit provider for async construction or more involved setup.
+
 Providers may be synchronous or asynchronous. Use `async_get` for an async provider:
 
 ```python
@@ -143,9 +169,9 @@ python -m pip install "getit-python[fastapi]"
 
 See [docs/FASTAPI.md](docs/FASTAPI.md) for FastAPI examples and [docs/MIGRATION.md](docs/MIGRATION.md) for guidance when moving from `GetIt` to `Container`.
 
-## What the library does not do
+## Scope and limitations
 
-The library does not inspect constructors, inject dependencies automatically, resolve string names, or provide named registrations. `GetIt` has no request or task scopes. Use `Container` when those boundaries and explicit cleanup matter to the application.
+The legacy `GetIt` registry remains process-wide and does not provide named registrations, constructor injection, request scopes, or resource ownership. `Container` provides the application-owned alternatives, but it still does not inspect arbitrary factories, create request scopes automatically in FastAPI, manage transactions, or close values that were not registered as owned. See [docs/LIMITATIONS.md](docs/LIMITATIONS.md) for the full list.
 
 ## Benchmark
 

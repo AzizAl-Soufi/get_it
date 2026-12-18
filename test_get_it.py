@@ -644,6 +644,45 @@ class TestApplicationContainer:
         container.register_transient(Resource, Resource, owned=False)
         assert container.get(Resource) is not container.get(Resource)
 
+    def test_named_registration_and_constructor_autowiring(self):
+        from get_it import Container
+
+        class Repository:
+            pass
+
+        class Service:
+            def __init__(self, repository: Repository):
+                self.repository = repository
+
+        container = Container()
+        repository = Repository()
+        container.register_named("repository", lambda: repository, owned=False)
+        assert container.get_named("repository") is repository
+        container.register_singleton(repository, owned=False)
+        container.register_auto(Service, owned=False)
+
+        service = container.get(Service)
+        assert service.repository is repository
+
+    def test_named_async_resolution(self):
+        async def scenario():
+            from get_it import Container
+
+            class Client:
+                pass
+
+            container = Container()
+
+            async def create_client():
+                return Client()
+
+            container.register_named("client", create_client)
+            first = await container.async_get_named("client")
+            second = await container.async_get_named("client")
+            assert first is second
+
+        asyncio.run(scenario())
+
     def test_async_singleton_is_shared_and_scoped_values_are_isolated(self):
         async def scenario():
             from get_it import Container
