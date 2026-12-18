@@ -147,6 +147,16 @@ See [docs/FASTAPI.md](docs/FASTAPI.md) for FastAPI examples and [docs/MIGRATION.
 
 The library does not inspect constructors, inject dependencies automatically, resolve string names, or provide named registrations. `GetIt` has no request or task scopes. Use `Container` when those boundaries and explicit cleanup matter to the application.
 
+## Benchmark
+
+Run the local resolution benchmark with:
+
+```bash
+python benchmarks/resolve_overhead.py
+```
+
+It compares singleton, scoped, and transient lookups in both APIs. Set `BENCHMARK_NUMBER` or `BENCHMARK_REPEAT` to change the sample size. Results depend on the interpreter and machine, so use the script to compare changes on the same setup rather than as a cross-machine performance claim.
+
 ## Development
 
 ```bash

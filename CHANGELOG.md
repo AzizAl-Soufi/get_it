@@ -12,7 +12,9 @@ All notable changes are documented here. The project follows Semantic Versioning
 
 ## [Unreleased]
 
-## [1.1.0rc1] - 2026-12-07
+- Expanded the local resolution benchmark to compare legacy `GetIt` and `Container` singleton, scoped, and transient lookups.
+
+## [1.1.0] - 2026-12-18
 
 ### Added
 
